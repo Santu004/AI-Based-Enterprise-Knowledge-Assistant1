@@ -1,0 +1,13 @@
+express
+mongoose
+dotenv
+redis
+cookie-parser
+axios
+bcrypt
+cloudinary
+crypto
+jsonwebtoken
+multer
+nodemailer
+xlsx
