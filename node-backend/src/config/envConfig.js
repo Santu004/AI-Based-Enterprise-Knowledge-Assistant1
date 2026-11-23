@@ -21,4 +21,7 @@ export const envConfig = {
     SMTP_PORT: process.env.SMTP_PORT,
     SMTP_USER: process.env.SMTP_USER,
     SMTP_PASS: process.env.SMTP_PASS,
+
+    AI_SERVICE_URL: process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000',
+    CLIENT_ORIGIN: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
 }

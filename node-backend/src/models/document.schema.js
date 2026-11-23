@@ -10,9 +10,17 @@ const docSchema = new Schema({
         type: String,
         required: true,
     },
+    cloudinaryPublicId: {
+        type: String,
+        default: null,
+    },
+    errorMessage: {
+        type: String,
+        default: null,
+    },
     uploadedBy: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "AdminUser",
+        ref: "admin",
         required: true,
     },
     status: {

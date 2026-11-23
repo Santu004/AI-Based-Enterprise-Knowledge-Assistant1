@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 import Chat from "../models/chat.schema.js";
 import Message from "../models/messages.schema.js";
+import Document from "../models/document.schema.js";
 import { queryAI } from "./ai.service.js";
 
 
@@ -21,8 +22,19 @@ export const createChat = async (
         throw new Error("Invalid employee ID");
     }
 
-    if (documentId && !mongoose.isValidObjectId(documentId)) {
-        throw new Error("Invalid document ID");
+    if (documentId) {
+        if (!mongoose.isValidObjectId(documentId)) {
+            const error = new Error("Invalid document ID");
+            error.statusCode = 400;
+            throw error;
+        }
+
+        const document = await Document.findById(documentId);
+        if (!document || document.status !== "completed") {
+            const error = new Error("Document not found or not completed");
+            error.statusCode = 400;
+            throw error;
+        }
     }
 
     const chat = await Chat.create({

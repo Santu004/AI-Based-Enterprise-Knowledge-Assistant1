@@ -106,6 +106,7 @@ export const loginUser = async (body) => {
         refreshToken,
         requiresPasswordReset:
             loginType === "employee" && user.isFirstLogin,
+        role: user.role,
     };
 };
 
@@ -386,5 +387,41 @@ export const verifyOtp = async (body) => {
         message: "OTP verified successfully",
         resetToken,
     };
+};
+
+export const getMe = async ({ userId, role }) => {
+    if (!userId || !role) {
+        throw new Error("User ID and role are required");
+    }
+
+    let user;
+    if (role === "admin") {
+        user = await Admin.findById(userId).lean();
+    } else if (role === "employee") {
+        user = await Employee.findById(userId).lean();
+    } else {
+        throw new Error("Invalid role");
+    }
+
+    if (!user) {
+        throw new Error("User not found");
+    }
+
+    const response = {
+        id: user._id,
+        role: user.role,
+        name: user.name,
+        email: user.email,
+    };
+
+    if (role === "admin") {
+        if (user.company_name) response.company_name = user.company_name;
+    } else if (role === "employee") {
+        if (user.empId) response.empId = user.empId;
+        if (user.department) response.department = user.department;
+        response.isFirstLogin = user.isFirstLogin;
+    }
+
+    return response;
 };
 

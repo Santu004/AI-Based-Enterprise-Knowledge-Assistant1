@@ -7,9 +7,14 @@ import {
     forgotPassword,
     verifyOtp,
     signupAdmin,
+    getMeController,
 } from "../controllers/auth.controller.js";
+import { authenticateUser } from "../middleware/auth.middleware.js";
 
 const router = Router();
+
+// Get Current User Profile
+router.get("/me", authenticateUser, getMeController);
 
 // Admin Sign Up
 router.post("/admin/signup", signupAdmin);

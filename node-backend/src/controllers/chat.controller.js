@@ -53,6 +53,13 @@ export const createChatController = async (req, res) => {
     } catch (error) {
         console.error("Error createChatController:", error);
 
+        if (error.statusCode) {
+            return res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+        }
+
         return res.status(500).json({
             success: false,
             message: "Failed to create chat",
