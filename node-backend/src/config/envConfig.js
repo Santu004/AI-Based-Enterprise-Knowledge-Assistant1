@@ -1,8 +1,15 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+const port = process.env.PORT || 5000;
+const rawCorsOrigin = process.env.CORS_ORIGIN || process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const corsOrigins = rawCorsOrigin
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
 export const envConfig = {
-    PORT: process.env.PORT || 5000,
+    PORT: port,
     MONGODB_URI: process.env.MONGODB_URI,
 
     REDIS_USERNAME: process.env.REDIS_USERNAME || 'default',
@@ -23,5 +30,8 @@ export const envConfig = {
     SMTP_PASS: process.env.SMTP_PASS,
 
     AI_SERVICE_URL: process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000',
-    CLIENT_ORIGIN: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-}
+    BACKEND_INTERNAL_URL: process.env.BACKEND_INTERNAL_URL || `http://127.0.0.1:${port}`,
+    INTERNAL_API_KEY: process.env.INTERNAL_API_KEY,
+    CORS_ORIGIN: corsOrigins.length > 0 ? corsOrigins : ['http://localhost:5173'],
+    CLIENT_ORIGIN: corsOrigins[0] || 'http://localhost:5173',
+};

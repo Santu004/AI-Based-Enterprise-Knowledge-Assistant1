@@ -1,15 +1,23 @@
 import { Router } from "express";
 import {
-    login,
-    resetPassword,
+    adminLogin,
+    employeeLogin,
+    adminResetPassword,
+    employeeResetPassword,
     refreshAccessToken,
     logout,
-    forgotPassword,
-    verifyOtp,
+    adminForgotPassword,
+    employeeForgotPassword,
+    adminVerifyOtp,
+    employeeVerifyOtp,
     signupAdmin,
     getMeController,
 } from "../controllers/auth.controller.js";
 import { authenticateUser } from "../middleware/auth.middleware.js";
+import {
+    loginRateLimiter,
+    otpAndResetRateLimiter,
+} from "../middleware/rateLimit.middleware.js";
 
 const router = Router();
 
@@ -19,42 +27,40 @@ router.get("/me", authenticateUser, getMeController);
 // Admin Sign Up
 router.post("/admin/signup", signupAdmin);
 
-// User Login
-router.post("/admin/login", login);
+// Admin Login
+router.post("/admin/login", loginRateLimiter, adminLogin);
 
-// Reset Password
-router.post("/admin/reset-password", resetPassword);
+// Admin Reset Password
+router.post("/admin/reset-password", otpAndResetRateLimiter, adminResetPassword);
 
-// Refresh Access Token
+// Admin Refresh Access Token
 router.post("/admin/refresh", refreshAccessToken);
 
-// Logout User
+// Admin Logout
 router.post("/admin/logout", logout);
 
-// Forgot Password
-router.post("/admin/forgot-password", forgotPassword);
+// Admin Forgot Password
+router.post("/admin/forgot-password", otpAndResetRateLimiter, adminForgotPassword);
 
-// Verify OTP
-router.post("/admin/verify-otp", verifyOtp);
-
-// // // // // // // // // // // // // // // // // // 
+// Admin Verify OTP
+router.post("/admin/verify-otp", otpAndResetRateLimiter, adminVerifyOtp);
 
 // Employee Login
-router.post("/employee/login", login);
+router.post("/employee/login", loginRateLimiter, employeeLogin);
 
-// Reset Password
-router.post("/employee/reset-password", resetPassword);
+// Employee Reset Password
+router.post("/employee/reset-password", otpAndResetRateLimiter, employeeResetPassword);
 
-// Refresh Access Token
+// Employee Refresh Access Token
 router.post("/employee/refresh", refreshAccessToken);
 
-// Logout User
+// Employee Logout
 router.post("/employee/logout", logout);
 
-// Forgot Password
-router.post("/employee/forgot-password", forgotPassword);
+// Employee Forgot Password
+router.post("/employee/forgot-password", otpAndResetRateLimiter, employeeForgotPassword);
 
-// Verify OTP
-router.post("/employee/verify-otp", verifyOtp);
+// Employee Verify OTP
+router.post("/employee/verify-otp", otpAndResetRateLimiter, employeeVerifyOtp);
 
 export default router;

@@ -2,34 +2,44 @@ import crypto from "crypto";
 import XLSX from "xlsx";
 
 import Employee from "../models/employee.schema.js";
+import { AppError } from "../utils/AppError.js";
 import { hashPassword } from "../utils/hash.js";
 import { sendEmployeeCredentialsToMail } from "./email.service.js";
 
-export const createEmployee = async (body) => {
+export const createEmployee = async (body = {}) => {
     const {
         empId,
         department,
         name,
         email,
-    } = body;
+    } = body || {};
 
-    if (!empId || !name || !email) {
-        throw new Error(
-            "Employee ID, name and email are required"
-        );
+    if (
+        (typeof empId !== "string" && typeof empId !== "number") ||
+        typeof name !== "string" ||
+        typeof email !== "string"
+    ) {
+        throw new AppError("Employee ID, name and email are required", 400);
+    }
+
+    const normalizedEmpId = String(empId).trim();
+    const normalizedName = name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedDepartment = typeof department === "string" ? department.trim() : undefined;
+
+    if (!normalizedEmpId || !normalizedName || !normalizedEmail) {
+        throw new AppError("Employee ID, name and email are required", 400);
     }
 
     const existingEmployee = await Employee.findOne({
         $or: [
-            { empId },
-            { email },
+            { empId: normalizedEmpId },
+            { email: normalizedEmail },
         ],
     });
 
     if (existingEmployee) {
-        throw new Error(
-            "Employee ID or email already exists"
-        );
+        throw new AppError("Employee ID or email already exists", 409);
     }
 
     // Generate temporary password
@@ -38,36 +48,53 @@ export const createEmployee = async (body) => {
         .toString("base64")
         .slice(0, 12);
 
-    const passwordHash = await hashPassword(
-        temporaryPassword
-    );
+    const passwordHash = await hashPassword(temporaryPassword);
 
-    const employee = await Employee.create({
-        empId,
-        department,
-        name,
-        email,
-        passwordHash,
-        role: "employee",
-        isFirstLogin: true,
-        isActive: true,
-    });
+    let employee;
+    try {
+        employee = await Employee.create({
+            empId: normalizedEmpId,
+            department: normalizedDepartment,
+            name: normalizedName,
+            email: normalizedEmail,
+            passwordHash,
+            role: "employee",
+            isFirstLogin: true,
+            isActive: true,
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            throw new AppError("Employee ID or email already exists", 409);
+        }
+        if (error.name === "ValidationError") {
+            throw new AppError(error.message, 400);
+        }
+        throw error;
+    }
 
-    // send the mail to empUser
-    // await sendEmployeeCredentialsToMail({
-    //     email,
-    //     department: department || "NA",
-    //     name,
-    //     temporaryPassword,
-    // });
+    try {
+        await sendEmployeeCredentialsToMail({
+            email: normalizedEmail,
+            name: normalizedName,
+            temporaryPassword,
+        });
+
+        employee.credentialsEmailStatus = "sent";
+        await employee.save();
+    } catch (emailError) {
+        employee.credentialsEmailStatus = "failed";
+        await employee.save();
+        console.error(`Failed to send credential email to ${normalizedEmail}:`, emailError.message);
+        throw new AppError("Employee created, but failed to send credentials email", 502);
+    }
 
     return {
         message: "Employee created successfully",
         employeeId: employee._id,
-        department: department || "NA",
-        name,
-        email,
-        temporaryPassword
+        department: employee.department || "NA",
+        name: employee.name,
+        email: employee.email,
+        credentialsEmailStatus: employee.credentialsEmailStatus,
     };
 };
 
@@ -79,9 +106,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
     const response = await fetch(fileUrl);
 
     if (!response.ok) {
-        throw new Error(
-            "Failed to download Excel file from Cloudinary"
-        );
+        throw new AppError("Failed to download Excel file from Cloudinary", 502);
     }
 
     // Convert the downloaded Excel file into a Buffer.
@@ -97,9 +122,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
     const sheetName = workbook.SheetNames[0];
 
     if (!sheetName) {
-        throw new Error(
-            "Excel file does not contain a sheet"
-        );
+        throw new AppError("Excel file does not contain a sheet", 400);
     }
 
     const worksheet = workbook.Sheets[sheetName];
@@ -110,10 +133,8 @@ export const createEmployeesFromExcel = async (fileUrl) => {
     );
 
     if (employees.length === 0) {
-        throw new Error("Excel file is empty");
+        throw new AppError("Excel file is empty", 400);
     }
-
-
 
     // 3. Prepare result arrays**
 
@@ -122,7 +143,6 @@ export const createEmployeesFromExcel = async (fileUrl) => {
 
     // Excel rows that could not be created.
     const failedEmployees = [];
-
 
     // 4. Process each Excel row**
     for (let i = 0; i < employees.length; i++) {
@@ -153,7 +173,6 @@ export const createEmployeesFromExcel = async (fileUrl) => {
             continue;
         }
 
-
         // 4.2 Normalize input data*
         const normalizedEmpId =
             String(empId).trim();
@@ -162,7 +181,6 @@ export const createEmployeesFromExcel = async (fileUrl) => {
             String(email)
                 .trim()
                 .toLowerCase();
-
 
         // 4.3 Check whether employee already exists*
         const existingEmployee =
@@ -190,7 +208,6 @@ export const createEmployeesFromExcel = async (fileUrl) => {
             continue;
         }
 
-
         // 4.4 Generate temporary password*
         const temporaryPassword =
             crypto
@@ -198,13 +215,11 @@ export const createEmployeesFromExcel = async (fileUrl) => {
                 .toString("base64")
                 .slice(0, 12);
 
-
         // 4.5 Hash temporary password*
         const passwordHash =
             await hashPassword(
                 temporaryPassword
             );
-
 
         // 4.6 Create employee in MongoDB*
         try {
@@ -221,13 +236,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
                     isActive: true,
                 });
 
-
             // 4.7 Employee created successfully*
-
-            // Store the employee in the successful list.
-            // Email status starts as "pending" because
-            // the employee exists but the credential email
-            // has not been sent yet.
             createdEmployees.push({
                 row: i + 2,
                 employeeId: employee._id,
@@ -251,7 +260,6 @@ export const createEmployeesFromExcel = async (fileUrl) => {
 
                 await employee.save();
 
-                // Email was successfully sent.
                 createdEmployees[
                     createdEmployees.length - 1
                 ].emailStatus = "sent";
@@ -261,18 +269,14 @@ export const createEmployeesFromExcel = async (fileUrl) => {
                 // Employee was already created successfully.
                 // Only the email delivery failed.
                 console.error(
-                    `Failed to send email to ${normalizedEmail}:`
+                    `Failed to send email to ${normalizedEmail}:`,
+                    emailError.message
                 );
 
-                console.error(emailError);
-
-                // Employee was created successfully,
-                // but credential email delivery failed.
                 employee.credentialsEmailStatus = "failed";
 
                 await employee.save();
 
-                // Update the API response as well.
                 createdEmployees[
                     createdEmployees.length - 1
                 ].emailStatus = "failed";
@@ -284,9 +288,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
                     "Failed to send email";
             }
 
-
         } catch (error) {
-
 
             // 4.9 Handle MongoDB duplicate-key error*
             if (error.code === 11000) {
@@ -299,17 +301,10 @@ export const createEmployeesFromExcel = async (fileUrl) => {
                         "Employee ID or email already exists",
                 });
 
-                // Only this row fails.
-                // Continue processing the remaining rows.
                 continue;
             }
 
-
             // 4.10 Handle unexpected database errors*
-            
-            // Unexpected errors should not be silently ignored.
-            // Stop the import because this may indicate a
-            // database or server-level problem.
             throw error;
         }
     }
@@ -317,26 +312,14 @@ export const createEmployeesFromExcel = async (fileUrl) => {
     // 5. Return import summary**
     return {
         message: "Employee import completed",
-
-        // Total number of rows read from Excel.
         total: employees.length,
-
-        // Number of employees successfully created in MongoDB.
         created: createdEmployees.length,
-
-        // Number of employees that could not be created.
         failed: failedEmployees.length,
-
         emailFailed: createdEmployees.filter(
             employee =>
                 employee.emailStatus === "failed"
         ).length,
-
-        // Successfully created employees.
-        // emailStatus tells whether credentials were sent.
         createdEmployees,
-
-        // Employees that were not created and the reason.
         failedEmployees,
     };
 };

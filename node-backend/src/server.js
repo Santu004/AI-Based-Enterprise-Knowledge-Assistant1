@@ -1,6 +1,7 @@
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
+import helmet from "helmet";
 
 import connectMongoDB from "./config/mongoDB.js";
 import { connectRedis } from "./config/redisDB.js";
@@ -10,12 +11,15 @@ import authRoutes from "./routes/auth.route.js";
 import employeeRoutes from "./routes/employee.route.js";
 import chatRoutes from "./routes/chat.route.js";
 import documentRoutes from "./routes/document.route.js";
+import internalRoutes from "./routes/internal.route.js";
 import { cleanupStaleProcessingDocuments } from "./services/document.service.js";
 
 const app = express();
+const allowList = envConfig.CORS_ORIGIN;
 
+app.use(helmet());
 app.use(cors({
-    origin: envConfig.CLIENT_ORIGIN,
+    origin: allowList,
     credentials: true,
 }));
 
@@ -31,15 +35,27 @@ app.use("/api/auth", authRoutes);
 app.use("/api/employees", employeeRoutes);
 app.use("/api/chats", chatRoutes);
 app.use("/api/documents", documentRoutes);
+app.use("/api/internal", internalRoutes);
 
 // Global error handler
 app.use((err, req, res, next) => {
-    console.error(err);
+    const statusCode = err.statusCode || err.status || 500;
+    const isOperationalError = Boolean(err.isOperational) || statusCode < 500;
 
-    const status = err.statusCode || err.status || 500;
-    res.status(status).json({
+    if (!isOperationalError || statusCode >= 500) {
+        console.error(err);
+    }
+
+    if (isOperationalError) {
+        return res.status(statusCode).json({
+            success: false,
+            message: err.message,
+        });
+    }
+
+    return res.status(500).json({
         success: false,
-        message: err.message || "Internal server error",
+        message: "Internal server error",
     });
 });
 

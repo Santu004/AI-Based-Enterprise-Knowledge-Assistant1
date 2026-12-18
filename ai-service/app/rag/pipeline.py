@@ -1,127 +1,89 @@
+import asyncio
 from pathlib import Path
 
-from app.service.file_service import download_pdf, delete_pdf_temp_file
-from app.rag.loader import load_document
-from app.rag.chunker import split_documents
-from app.rag.vector_store import add_documents, delete_document_vectors
-# from app.rag.retriever import retrieve_documents
-# from app.utils.formatting import format_context
-# from app.llm.prompts import RAG_PROMPT
-# from app.llm.model import get_llm
+from app.core.logger import logger
 from app.graph.graph import rag_graph
+from app.rag.chunker import split_documents
+from app.rag.loader import load_document
+from app.rag.vector_store import add_documents, delete_document_vectors
+from app.service.file_service import delete_pdf_temp_file, download_pdf
+
 
 # Upload (Ingest) a Document
-async def ingest_document(file_url: str, document_id: str, filename: str) -> list[str]:
+async def ingest_document(file_url: str, document_id: str, filename: str) -> dict:
     """
-    Load, chunk, embed, and store a document in Pinecone.
+    Download, parse, chunk, embed, and store a document in Pinecone.
     """
     temp_file_path: Path | None = None
-    
+
     try:
-        # Download PDF from Cloudinary
+        # 1. Download PDF from Cloudinary
         temp_file_path = await download_pdf(file_url)
 
         # 2. Load PDF
         documents = await load_document(temp_file_path)
 
-        # 3. Split into chunks
-        chunks = split_documents(documents)
+        # 3. Split into chunks off the event loop
+        chunks = await asyncio.to_thread(split_documents, documents)
 
-        # 4. Embed and store in Pinecone
+        # 4. Embed and store in Pinecone (deletes stale vectors first)
         ids = await add_documents(
             chunks=chunks,
             document_id=document_id,
             filename=filename,
         )
 
-        # 5. Return document IDs
+        page_numbers = [
+            int(doc.metadata["page"])
+            for doc in documents
+            if doc.metadata.get("page") is not None
+        ]
+        pages = max(page_numbers) if page_numbers else 0
 
-        return ids
-    
-    except Exception as error:
-        print(f"Error ingest_document: {error}")
+        return {
+            "document_id": document_id,
+            "chunks": len(ids),
+            "pages": pages,
+            "ids": ids,
+        }
+
+    except Exception:
+        logger.exception("Error in ingest_document for document_id=%s", document_id)
         raise
 
     finally:
         if temp_file_path is not None:
             delete_pdf_temp_file(temp_file_path)
 
-async def delete_document(document_id: str) -> None:
+
+async def delete_document(document_id: str) -> dict:
     try:
         await delete_document_vectors(document_id)
-
-    except Exception as error:
-        print(f"Error delete_document: {error}")
-        raise
-'''
-# Answer Question (RAG)
-async def answer_question(question: str, document_id: str | None=None) -> dict:
-
-    try:
-        # 1. Retrieve relevant chunks from Vector Store
-        documents = await retrieve_documents(
-            query = question,
-            document_id = document_id,
-        )
-
-        # 2. Combine chunk contents
-        context = format_context(documents)
-
-        # 3. Build prompt
-        prompt = RAG_PROMPT.invoke({
-            "context": context,
-            "question": question,
-        })
-
-        # 4. Generate answer
-        llm = get_llm()
-        response = await llm.ainvoke(prompt)
-
-        # 5. Extract source information
-        sources = []
-        seen_sources = set()
-
-        for document in documents:
-            document_id = document.metadata.get("document_id")
-            filename = document.metadata.get("filename")
-            page = document.metadata.get("page")
-
-            source_key = (document_id, page)
-
-            if source_key not in seen_sources:
-                seen_sources.add(source_key)
-
-                sources.append({
-                    "document_id": document_id,
-                    "filename": filename,
-                    "page": page if page is not None else None,
-                })
-
-        # 6. Return answer + sources
         return {
-            "answer": response.content,
-            "sources": sources,
+            "deleted": True,
+            "document_id": document_id,
         }
-        
-    except Exception as error:
-        print(f"Error answer_question: {error}")
+    except Exception:
+        logger.exception("Error in delete_document for document_id=%s", document_id)
         raise
-'''
 
-async def answer_question(question: str, document_id: str | None = None, chat_history: list[dict] | None = None)-> dict:
 
+async def answer_question(
+    question: str,
+    document_id: str | None = None,
+    chat_history: list[dict] | None = None,
+) -> dict:
     try:
         initial_state = {
             "question": question,
             "rewritten_ques": None,
             "chat_history": chat_history or [],
             "document_id": document_id,
-
             "documents": [],
+            "has_retrieved": False,
             "is_relevant": False,
             "rewrite_attempts": 0,
             "retrieval_scores": [],
-
             "answer": "",
             "sources": [],
         }
@@ -133,6 +95,6 @@ async def answer_question(question: str, document_id: str | None = None, chat_hi
             "sources": result["sources"],
         }
 
-    except Exception as error:
-        print(f"Error answer_question: {error}")
+    except Exception:
+        logger.exception("Error in answer_question for document_id=%s", document_id)
         raise

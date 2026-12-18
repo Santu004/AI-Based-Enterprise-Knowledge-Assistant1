@@ -1,27 +1,74 @@
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 from unstructured.partition.pdf import partition_pdf
 
-def extract_pdf_elements(file_path: str | Path) :
+from app.core.logger import logger
+from app.rag.table_utils import is_real_heading
+
+
+load_dotenv()
+
+SUPPORTED_STRATEGIES = {"fast", "hi_res", "auto", "ocr_only"}
+
+
+def extract_pdf_elements(file_path: str | Path):
     """
-    Extract structured elements, images, tables, figures 
-    from a PDF file using unstructured library 
+    Extract structured elements, images, tables, and figures from a PDF file
+    using the Unstructured library with an env-configurable strategy.
     """
     path = Path(file_path)
-    print("\nunstructured_parser.py\n")
+    strategy = os.getenv("PDF_PARSE_STRATEGY", "fast").strip().lower() or "fast"
+    if strategy not in SUPPORTED_STRATEGIES:
+        logger.warning("Unsupported PDF_PARSE_STRATEGY=%r; defaulting to 'fast'", strategy)
+        strategy = "fast"
 
-    # Extract elements using partition_pdf
-    elements = partition_pdf(
-        filename= str(path),
-        strategy="hi_res",
+    logger.debug("Extracting PDF elements | file=%s strategy=%s", path.name, strategy)
 
-        # Preserve detected table structure
-        infer_table_structure=True,
+    kwargs: dict = {
+        "filename": str(path),
+        "strategy": strategy,
+    }
+    if strategy == "hi_res":
+        kwargs.update(
+            infer_table_structure=True,
+            extract_image_block_types=["Image", "Table"],
+            extract_image_block_to_payload=True,
+        )
 
-        # Keep image/table payloads in metadata as Base64
-        extract_image_block_types=["Image", "Table"],
-        extract_image_block_to_payload=True,
-    )
-    return elements
+    return partition_pdf(**kwargs)
+
+
+def get_nearest_heading(elements, element_index: int, max_lookback: int = 20) -> str:
+    """
+    Find the nearest meaningful heading, table title, or caption around an element.
+    """
+    table_or_fig_re = ("table ", "table\t", "fig.", "fig ", "figure ", "meeting structure")
+    for offset in (-2, -1, 1):
+        idx = element_index + offset
+        if 0 <= idx < len(elements):
+            text = str(elements[idx]).strip()
+            if is_real_heading(text) and text.lower().startswith(table_or_fig_re):
+                return text
+
+    target_page = getattr(getattr(elements[element_index], "metadata", None), "page_number", None)
+    for step in range(1, max_lookback + 1):
+        idx = element_index - step
+        if idx < 0:
+            break
+        el = elements[idx]
+        el_page = getattr(getattr(el, "metadata", None), "page_number", None)
+        if target_page is not None and el_page is not None and el_page < target_page - 1:
+            break
+        el_type = type(el).__name__
+        text = str(el).strip()
+        if el_type in ("Title", "Header", "Headline", "FigureCaption") and is_real_heading(text):
+            return text
+        if is_real_heading(text) and text.lower().startswith(table_or_fig_re):
+            return text
+
+    return ""
 
 
 def get_figure_caption(elements, image_index: int) -> str:
@@ -32,7 +79,6 @@ def get_figure_caption(elements, image_index: int) -> str:
     Returns the first nearby element whose text starts with
     'Fig' or 'Figure'.
     """
-
     for offset in (-2, -1, 1, 2):
         index = image_index + offset
 

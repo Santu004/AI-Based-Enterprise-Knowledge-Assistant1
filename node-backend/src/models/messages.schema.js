@@ -19,6 +19,11 @@ const msgSchema = new Schema({
         type: Array,
         default: [],
     },
+    status: {
+        type: String,
+        enum: ["ok", "failed"],
+        default: "ok",
+    },
 }, { timestamps: true });
 
 const Message = mongoose.model("message", msgSchema);

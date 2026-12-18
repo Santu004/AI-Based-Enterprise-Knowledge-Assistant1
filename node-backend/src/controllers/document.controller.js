@@ -1,47 +1,60 @@
+import { AppError } from "../utils/AppError.js";
 import {
     createDocumentAndStartIngestion,
     getDocuments,
+    getDocumentById,
     deleteDocument,
+    updateDocumentStatus,
 } from "../services/document.service.js";
 
 export const uploadDocumentController = async (req, res, next) => {
     try {
         if (!req.file) {
-            return res.status(400).json({
-                success: false,
-                message: "PDF file is required",
-            });
+            throw new AppError("PDF file is required", 400);
         }
 
-        const document = await createDocumentAndStartIngestion({
+        const result = await createDocumentAndStartIngestion({
             file: req.file,
             userId: req.user.userId,
         });
 
-        return res.status(202).json({
+        return res.status(result.statusCode).json({
             success: true,
-            document,
+            document: result.document,
         });
     } catch (error) {
-        if (error.statusCode) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
         next(error);
     }
 };
 
 export const getDocumentsController = async (req, res, next) => {
     try {
-        const documents = await getDocuments({
+        const result = await getDocuments({
+            role: req.user.role,
+            limit: req.query.limit,
+            page: req.query.page,
+        });
+
+        return res.status(200).json({
+            success: true,
+            documents: result.documents,
+            pagination: result.pagination,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+export const getDocumentByIdController = async (req, res, next) => {
+    try {
+        const document = await getDocumentById({
+            documentId: req.params.id,
             role: req.user.role,
         });
 
         return res.status(200).json({
             success: true,
-            documents,
+            document,
         });
     } catch (error) {
         next(error);
@@ -59,12 +72,26 @@ export const deleteDocumentController = async (req, res, next) => {
             message: result.message,
         });
     } catch (error) {
-        if (error.statusCode) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
+        next(error);
+    }
+};
+
+export const updateDocumentStatusController = async (req, res, next) => {
+    try {
+        const { status, pages, chunks, error } = req.body || {};
+        const document = await updateDocumentStatus({
+            documentId: req.params.id,
+            status,
+            pages,
+            chunks,
+            error,
+        });
+
+        return res.status(200).json({
+            success: true,
+            document,
+        });
+    } catch (error) {
         next(error);
     }
 };

@@ -12,6 +12,7 @@ class RAGState(TypedDict):
     
     documents: list[Document] # Documents retrieved from Pinecone
     
+    has_retrieved: bool # Whether at least one retrieval pass has executed
     is_relevant: bool # Whether the documents are relevant to the question
     rewrite_attempts: int 
     retrieval_scores: list[float]

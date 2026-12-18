@@ -1,41 +1,37 @@
 import { verifyAccessToken } from "../utils/jwt.js";
-
+import { AppError } from "../utils/AppError.js";
 
 const authenticateUser = (req, res, next) => {
-    try {
-        const token = req.cookies?.accessToken;
+    const token = req.cookies?.accessToken;
 
-        if (!token) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
-        }
-
-        const decoded = verifyAccessToken(token);
-
-        if (!decoded) {
-            return res.status(401).json({
-                success: false,
-                message: "Invalid or expired access token",
-            });
-        }
-
-        req.user = decoded;
-
-        next();
-
-    } catch (error) {
-        console.error("Authentication middleware error:", error);
-
-        return res.status(401).json({
-            success: false,
-            message: "Invalid or expired access token",
-        });
+    if (!token) {
+        throw new AppError("Authentication required", 401);
     }
+
+    let decoded;
+    try {
+        decoded = verifyAccessToken(token);
+    } catch {
+        throw new AppError("Invalid or expired access token", 401);
+    }
+
+    if (!decoded) {
+        throw new AppError("Invalid or expired access token", 401);
+    }
+
+    req.user = decoded;
+    next();
 };
 
+const requireAdmin = (req, res, next) => {
+    if (!req.user || req.user.role !== "admin") {
+        throw new AppError("Forbidden: admin access required", 403);
+    }
+
+    next();
+};
 
 export {
     authenticateUser,
+    requireAdmin,
 };

@@ -1,4 +1,5 @@
 import cloudinary from "../config/cloudinary.js";
+import { AppError } from "../utils/AppError.js";
 
 export const uploadExcelToCloudinary = async (fileBuffer) => {
     const result = await new Promise((resolve, reject) => {
@@ -7,18 +8,13 @@ export const uploadExcelToCloudinary = async (fileBuffer) => {
                 resource_type: "raw",
                 folder: "employee-imports",
             },
-            (error, result) => {
+            (error, uploadResult) => {
                 if (error) {
-                    console.error("CLOUDINARY ERROR:");
-                    console.error(error);
+                    console.error("Cloudinary Excel upload error:", error.message);
                     reject(error);
                     return;
                 }
-
-                console.log("CLOUDINARY SUCCESS:");
-                console.log(result);
-
-                resolve(result);
+                resolve(uploadResult);
             }
         );
 
@@ -32,74 +28,58 @@ export const uploadExcelToCloudinary = async (fileBuffer) => {
 };
 
 export const deleteExcelFromCloudinary = async (publicId) => {
-    const result = await cloudinary.uploader.destroy(
-        publicId,
-        {
-            resource_type: "raw",
-        }
-    );
-
-    console.log("CLOUDINARY DELETE RESULT:");
-    console.log(result);
-
-    if (result.result !== "ok") {
-        throw new Error(
-            "Failed to delete Excel file from Cloudinary"
-        );
-    }
-
-    return result;
+    return deleteFromCloudinary(publicId, "raw");
 };
 
-export const uploadPdfToCloudinary = async (fileBuffer) => {
-    const result = await new Promise((resolve, reject) => {
-        const uploadStream = cloudinary.uploader.upload_stream(
-            {
-                resource_type: "raw",
-                folder: "knowledge-documents",
-            },
-            (error, result) => {
-                if (error) {
-                    console.error("CLOUDINARY PDF UPLOAD ERROR:");
-                    console.error(error);
-                    reject(error);
-                    return;
+export const uploadPdfToCloudinary = async (fileInput) => {
+    let result;
+
+    if (typeof fileInput === "string") {
+        result = await cloudinary.uploader.upload(fileInput, {
+            resource_type: "raw",
+            folder: "knowledge-documents",
+        });
+    } else if (Buffer.isBuffer(fileInput)) {
+        result = await new Promise((resolve, reject) => {
+            const uploadStream = cloudinary.uploader.upload_stream(
+                {
+                    resource_type: "raw",
+                    folder: "knowledge-documents",
+                },
+                (error, uploadResult) => {
+                    if (error) {
+                        console.error("Cloudinary PDF upload error:", error.message);
+                        reject(error);
+                        return;
+                    }
+                    resolve(uploadResult);
                 }
+            );
 
-                console.log("CLOUDINARY PDF UPLOAD SUCCESS:");
-                console.log(result);
-
-                resolve(result);
-            }
-        );
-
-        uploadStream.end(fileBuffer);
-    });
+            uploadStream.end(fileInput);
+        });
+    } else {
+        throw new AppError("Invalid PDF upload input", 400);
+    }
 
     return {
-        url: result.secure_url,
-        publicId: result.public_id,
+        secure_url: result.secure_url,
+        public_id: result.public_id,
     };
 };
 
-export const deletePdfFromCloudinary = async (publicId) => {
-    if (!publicId) return;
+export const deleteFromCloudinary = async (publicId, resourceType = "raw") => {
+    if (!publicId) return null;
 
-    const result = await cloudinary.uploader.destroy(
-        publicId,
-        {
-            resource_type: "raw",
-        }
-    );
-
-    console.log("CLOUDINARY PDF DELETE RESULT:");
-    console.log(result);
+    const result = await cloudinary.uploader.destroy(publicId, {
+        resource_type: resourceType,
+    });
 
     if (result.result !== "ok" && result.result !== "not found") {
-        throw new Error(
-            "Failed to delete PDF file from Cloudinary"
-        );
+        throw new AppError("Failed to delete file from Cloudinary", 502);
     }
 
     return result;
 };
+
+export const deletePdfFromCloudinary = deleteFromCloudinary;

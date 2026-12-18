@@ -2,15 +2,14 @@ import { Router } from "express";
 
 import {
     importEmployees,
-    createEmployeeController
+    createEmployeeController,
 } from "../controllers/employee.controller.js";
 import { uploadExcel } from "../middleware/upload.middleware.js";
-import { authenticateUser } from "../middleware/auth.middleware.js";
-import { requireRole } from "../middleware/role.middleware.js";
+import { authenticateUser, requireAdmin } from "../middleware/auth.middleware.js";
 
 const router = Router();
 
-router.use(authenticateUser, requireRole("admin"));
+router.use(authenticateUser, requireAdmin);
 
 router.post("/", createEmployeeController);
 

@@ -6,15 +6,32 @@ const docSchema = new Schema({
         required: true,
         trim: true,
     },
-    cloudinaryUrl: {
+    fileUrl: {
         type: String,
         required: true,
     },
-    cloudinaryPublicId: {
+    publicId: {
         type: String,
         default: null,
     },
-    errorMessage: {
+    size: {
+        type: Number,
+        default: 0,
+    },
+    status: {
+        type: String,
+        enum: ["processing", "completed", "failed"],
+        default: "processing",
+    },
+    pages: {
+        type: Number,
+        default: 0,
+    },
+    chunks: {
+        type: Number,
+        default: 0,
+    },
+    error: {
         type: String,
         default: null,
     },
@@ -22,11 +39,6 @@ const docSchema = new Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: "admin",
         required: true,
-    },
-    status: {
-        type: String,
-        enum: ["processing", "completed", "failed"],
-        default: "processing",
     },
 }, { timestamps: true });
 

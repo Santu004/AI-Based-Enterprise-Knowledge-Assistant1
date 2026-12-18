@@ -8,6 +8,7 @@ import {
 } from "../controllers/chat.controller.js";
 
 import { authenticateUser } from "../middleware/auth.middleware.js";
+import { chatRateLimiter } from "../middleware/rateLimit.middleware.js";
 
 
 const router = express.Router();
@@ -32,6 +33,7 @@ router.get(
 router.post(
     "/:chatId/message",
     authenticateUser,
+    chatRateLimiter,
     sendMessageController
 );
 

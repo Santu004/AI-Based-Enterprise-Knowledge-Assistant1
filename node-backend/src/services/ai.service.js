@@ -1,65 +1,69 @@
 import axios from "axios";
 import { envConfig } from "../config/envConfig.js";
 
+const getAIServiceBaseUrl = () => envConfig.AI_SERVICE_URL.replace(/\/+$/, "");
+
+const buildRequestConfig = (timeout) => ({
+    headers: {
+        "X-Internal-Key": envConfig.INTERNAL_API_KEY ?? "",
+    },
+    timeout,
+});
+
 export const queryAI = async ({
     question,
     documentId = null,
     chatHistory = [],
 }) => {
-    console.log("\n========== AI REQUEST ==========");
-    console.log("Question:", question);
-    console.log("Document ID:", documentId);
-    console.log("Chat history count:", chatHistory.length);
-    console.log("Chat history:", chatHistory);
-    console.log("================================\n");
-
     const response = await axios.post(
-        `${envConfig.AI_SERVICE_URL}/query`,
+        `${getAIServiceBaseUrl()}/query`,
         {
             question,
             document_id: documentId,
             chat_history: chatHistory,
         },
-        {
-            timeout: 120000,
-        }
+        buildRequestConfig(120000)
     );
 
     return response.data;
 };
 
-export const ingestDocument = async ({ fileUrl, documentId, filename }) => {
-    console.log("\n========== AI INGEST REQUEST ==========");
-    console.log("File URL:", fileUrl);
-    console.log("Document ID:", documentId);
-    console.log("Filename:", filename);
-    console.log("=======================================\n");
+export const ingestDocument = async ({
+    document_id,
+    documentId,
+    filename,
+    file_url,
+    fileUrl,
+    callback_url = null,
+    callbackUrl = null,
+}) => {
+    const payload = {
+        document_id: document_id ?? documentId,
+        filename,
+        file_url: file_url ?? fileUrl,
+    };
+
+    const resolvedCallbackUrl = callback_url ?? callbackUrl;
+    if (resolvedCallbackUrl) {
+        payload.callback_url = resolvedCallbackUrl;
+    }
 
     const response = await axios.post(
-        `${envConfig.AI_SERVICE_URL}/ingest`,
-        {
-            file_url: fileUrl,
-            document_id: documentId,
-            filename: filename,
-        },
-        {
-            timeout: 600000, // 10 minutes
-        }
+        `${getAIServiceBaseUrl()}/ingest`,
+        payload,
+        buildRequestConfig(600000) // 10 minutes
     );
 
-    return response.data;
+    return {
+        status: response.status,
+        data: response.data,
+    };
 };
 
 export const deleteDocumentVectors = async (documentId) => {
-    console.log("\n========== AI DELETE VECTORS REQUEST ==========");
-    console.log("Document ID:", documentId);
-    console.log("==============================================\n");
-
     const response = await axios.delete(
-        `${envConfig.AI_SERVICE_URL}/documents/${documentId}`,
-        {
-            timeout: 60000,
-        }
+        `${getAIServiceBaseUrl()}/documents/${documentId}`,
+        buildRequestConfig(60000)
     );
 
     return response.data;

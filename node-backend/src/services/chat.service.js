@@ -3,8 +3,66 @@ import mongoose from "mongoose";
 import Chat from "../models/chat.schema.js";
 import Message from "../models/messages.schema.js";
 import Document from "../models/document.schema.js";
+import { AppError } from "../utils/AppError.js";
 import { queryAI } from "./ai.service.js";
 
+const DEFAULT_PAGE_LIMIT = 20;
+const MAX_PAGE_LIMIT = 100;
+
+const parseLimit = (rawLimit) => {
+    if (rawLimit === undefined || rawLimit === null || rawLimit === "") {
+        return DEFAULT_PAGE_LIMIT;
+    }
+
+    const parsed = Number(rawLimit);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new AppError("Invalid limit parameter", 400);
+    }
+
+    return Math.min(parsed, MAX_PAGE_LIMIT);
+};
+
+const buildBeforeFilter = async ({ before, dateField, Model, baseQuery }) => {
+    if (before === undefined || before === null || before === "") {
+        return {};
+    }
+
+    if (typeof before !== "string") {
+        throw new AppError("Invalid before cursor", 400);
+    }
+
+    if (mongoose.isValidObjectId(before)) {
+        const cursorDoc = await Model.findOne({ ...baseQuery, _id: before })
+            .select(`_id ${dateField}`)
+            .lean();
+
+        if (cursorDoc && cursorDoc[dateField]) {
+            return {
+                $or: [
+                    { [dateField]: { $lt: cursorDoc[dateField] } },
+                    { [dateField]: cursorDoc[dateField], _id: { $lt: cursorDoc._id } },
+                ],
+            };
+        }
+
+        return { _id: { $lt: new mongoose.Types.ObjectId(before) } };
+    }
+
+    const parsedTimestamp = Date.parse(before);
+    if (!Number.isNaN(parsedTimestamp)) {
+        return { [dateField]: { $lt: new Date(parsedTimestamp) } };
+    }
+
+    throw new AppError("Invalid before cursor", 400);
+};
+
+const buildAutoTitle = (question) => {
+    const collapsed = question.replace(/\s+/g, " ").trim();
+    if (collapsed.length <= 60) {
+        return collapsed;
+    }
+    return `${collapsed.slice(0, 57).trimEnd()}...`;
+};
 
 // Create a new chat
 export const createChat = async (
@@ -12,28 +70,22 @@ export const createChat = async (
     title = "New Chat",
     documentId = null
 ) => {
-
     if (!employeeId) {
-        throw new Error("Employee ID is required");
+        throw new AppError("Employee ID is required", 400);
     }
 
-    // Validate ObjectIds before sending them to MongoDB
     if (!mongoose.isValidObjectId(employeeId)) {
-        throw new Error("Invalid employee ID");
+        throw new AppError("Invalid employee ID", 400);
     }
 
     if (documentId) {
         if (!mongoose.isValidObjectId(documentId)) {
-            const error = new Error("Invalid document ID");
-            error.statusCode = 400;
-            throw error;
+            throw new AppError("Invalid document ID", 400);
         }
 
         const document = await Document.findById(documentId);
         if (!document || document.status !== "completed") {
-            const error = new Error("Document not found or not completed");
-            error.statusCode = 400;
-            throw error;
+            throw new AppError("Document not found or not completed", 400);
         }
     }
 
@@ -46,45 +98,65 @@ export const createChat = async (
     return chat;
 };
 
-
-// Get all chats belonging to an employee
-export const getEmployeeChats = async (employeeId) => {
-
+// Get all chats belonging to an employee (cursor-paginated by updatedAt / _id)
+export const getEmployeeChats = async (employeeId, { limit, before } = {}) => {
     if (!employeeId) {
-        throw new Error("Employee ID is required");
+        throw new AppError("Employee ID is required", 400);
     }
 
     if (!mongoose.isValidObjectId(employeeId)) {
-        throw new Error("Invalid employee ID");
+        throw new AppError("Invalid employee ID", 400);
     }
 
-    const chats = await Chat.find({
-        employeeId,
+    const parsedLimit = parseLimit(limit);
+    const baseQuery = { employeeId };
+    const beforeFilter = await buildBeforeFilter({
+        before,
+        dateField: "updatedAt",
+        Model: Chat,
+        baseQuery,
+    });
+
+    const fetched = await Chat.find({
+        ...baseQuery,
+        ...beforeFilter,
     })
-        .sort({ updatedAt: -1 })
+        .sort({ updatedAt: -1, _id: -1 })
+        .limit(parsedLimit + 1)
         .lean();
 
-    return chats;
-};
+    const hasMore = fetched.length > parsedLimit;
+    const chats = hasMore ? fetched.slice(0, parsedLimit) : fetched;
+    const nextCursor = hasMore && chats.length > 0
+        ? chats[chats.length - 1]._id.toString()
+        : null;
 
+    return {
+        chats,
+        pagination: {
+            limit: parsedLimit,
+            hasMore,
+            nextCursor,
+        },
+    };
+};
 
 // Get one chat belonging to the employee
 export const getChatById = async (chatId, employeeId) => {
-
     if (!chatId) {
-        throw new Error("Chat ID is required");
+        throw new AppError("Chat ID is required", 400);
     }
 
     if (!mongoose.isValidObjectId(chatId)) {
-        throw new Error("Invalid chat ID");
+        throw new AppError("Invalid chat ID", 400);
     }
 
     if (!employeeId) {
-        throw new Error("Employee ID is required");
+        throw new AppError("Employee ID is required", 400);
     }
 
     if (!mongoose.isValidObjectId(employeeId)) {
-        throw new Error("Invalid employee ID");
+        throw new AppError("Invalid employee ID", 400);
     }
 
     const chat = await Chat.findOne({
@@ -93,58 +165,73 @@ export const getChatById = async (chatId, employeeId) => {
     }).lean();
 
     if (!chat) {
-        throw new Error("Chat not found");
+        throw new AppError("Chat not found", 404);
     }
 
     return chat;
 };
 
-
-// Get a chat along with all of its messages
+// Get a chat along with cursor-paginated messages (newest page returned oldest -> newest)
 export const getChatWithMessages = async (
     chatId,
-    employeeId
+    employeeId,
+    { limit, before } = {}
 ) => {
+    const chat = await getChatById(chatId, employeeId);
 
-    // First verify ownership
-    const chat = await getChatById(
-        chatId,
-        employeeId
-    );
+    const parsedLimit = parseLimit(limit);
+    const baseQuery = { chatId };
+    const beforeFilter = await buildBeforeFilter({
+        before,
+        dateField: "createdAt",
+        Model: Message,
+        baseQuery,
+    });
 
-    const messages = await Message.find({
-        chatId,
+    const fetched = await Message.find({
+        ...baseQuery,
+        ...beforeFilter,
     })
-        .sort({ createdAt: 1 })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(parsedLimit + 1)
         .lean();
+
+    const hasMore = fetched.length > parsedLimit;
+    const sliced = hasMore ? fetched.slice(0, parsedLimit) : fetched;
+    const messages = sliced.reverse();
+    const nextCursor = hasMore && messages.length > 0
+        ? messages[0]._id.toString()
+        : null;
 
     return {
         chat,
         messages,
+        pagination: {
+            limit: parsedLimit,
+            hasMore,
+            nextCursor,
+        },
     };
 };
 
-
-// Get the previous 5 messages for AI context
+// Get the previous 5 non-failed messages for AI context
 export const getPreviousMessages = async (chatId) => {
-
     if (!chatId) {
-        throw new Error("Chat ID is required");
+        throw new AppError("Chat ID is required", 400);
     }
 
     if (!mongoose.isValidObjectId(chatId)) {
-        throw new Error("Invalid chat ID");
+        throw new AppError("Invalid chat ID", 400);
     }
 
     const messages = await Message.find({
         chatId,
+        status: { $ne: "failed" },
     })
         .sort({ createdAt: -1 })
         .limit(5)
         .lean();
 
-    // MongoDB returned newest → oldest.
-    // AI should receive oldest → newest.
     return messages.reverse();
 };
 
@@ -153,56 +240,58 @@ export const sendMessage = async (
     employeeId,
     content
 ) => {
-
     // 1. Verify chat exists and belongs to employee
-    const chat = await getChatById(
-        chatId,
-        employeeId
-    );
+    const chat = await getChatById(chatId, employeeId);
 
     // 2. Validate message
     if (typeof content !== "string") {
-        throw new Error("Message must be a string");
+        throw new AppError("Message must be a string", 400);
     }
 
     const messageContent = content.trim();
 
     if (!messageContent) {
-        throw new Error("Message cannot be empty");
+        throw new AppError("Message cannot be empty", 400);
     }
 
-    // 3. Get previous 5 messages BEFORE saving
-    //    the current user message.
-    const previousMessages = await getPreviousMessages(
-        chatId
-    );
+    // 3. Get previous messages BEFORE saving the current user message
+    const previousMessages = await getPreviousMessages(chatId);
+    const anyExistingMessage = previousMessages.length > 0
+        ? true
+        : Boolean(await Message.exists({ chatId }));
 
-    // 4. Convert MongoDB messages into the format
-    //    expected by the Python AI service.
-    const chatHistory = previousMessages.map(
-        (message) => ({
-            role: message.role,
-            content: message.content,
-        })
-    );
+    // 4. Convert MongoDB messages into the format expected by the Python AI service
+    const chatHistory = previousMessages.map((message) => ({
+        role: message.role,
+        content: message.content,
+    }));
 
     // 5. Save current user message
     const userMessage = await Message.create({
         chatId,
         role: "user",
         content: messageContent,
+        status: "ok",
     });
 
-    try {
+    // 6. Auto-title chat on first message if title is still default/empty
+    const isDefaultTitle = !chat.title || chat.title.trim() === "" || chat.title.trim() === "New Chat";
+    if (!anyExistingMessage && isDefaultTitle) {
+        await Chat.findByIdAndUpdate(chatId, {
+            title: buildAutoTitle(messageContent),
+            $currentDate: { updatedAt: true },
+        });
+    }
 
-        // 6. Ask the AI service
+    try {
+        // 7. Ask the AI service
         const aiResponse = await queryAI({
             question: messageContent,
             documentId: chat.documentId || null,
             chatHistory,
         });
 
-        // 7. Validate AI response
+        // 8. Validate AI response
         if (
             !aiResponse ||
             typeof aiResponse.answer !== "string" ||
@@ -211,38 +300,41 @@ export const sendMessage = async (
             throw new Error("AI service returned an invalid response");
         }
 
-        // 8. Save assistant message
+        // 9. Save assistant message
         const assistantMessage = await Message.create({
             chatId,
             role: "assistant",
             content: aiResponse.answer,
-            sources: Array.isArray(aiResponse.sources)
-                ? aiResponse.sources
-                : [],
+            sources: Array.isArray(aiResponse.sources) ? aiResponse.sources : [],
+            status: "ok",
         });
 
-        // 9. Update chat's updatedAt
-        await Chat.findByIdAndUpdate(
-            chatId,
-            {
-                $currentDate: {
-                    updatedAt: true,
-                },
-            }
-        );
+        await Chat.findByIdAndUpdate(chatId, {
+            $currentDate: { updatedAt: true },
+        });
 
         return {
             userMessage,
             assistantMessage,
         };
-
     } catch (error) {
+        console.error("AI message processing failed:", error.message);
 
-        console.error(
-            "AI message processing failed:",
-            error
-        );
+        const assistantMessage = await Message.create({
+            chatId,
+            role: "assistant",
+            content: "Unable to generate a response right now. Please retry.",
+            sources: [],
+            status: "failed",
+        });
 
-        throw error;
+        await Chat.findByIdAndUpdate(chatId, {
+            $currentDate: { updatedAt: true },
+        });
+
+        return {
+            userMessage,
+            assistantMessage,
+        };
     }
 };

@@ -8,34 +8,61 @@ import Employee from "../models/employee.schema.js";
 
 import { redisClient } from "../config/redisDB.js";
 
+import { AppError } from "../utils/AppError.js";
 import { comparePassword, hashPassword } from "../utils/hash.js";
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from "../utils/jwt.js";
 
-// Sign-Up Admin
-export const createAdmin = async (body) => {
-    const {company_name, name, email, password } = body;
+const normalizeEmail = (email) => email.trim().toLowerCase();
 
-    if (!name || !email || !password) {
-        throw new Error(
-            "Name, email and password are required"
-        );
+const findUserByLoginType = async (loginType, email) => {
+    if (loginType === "admin") {
+        return Admin.findOne({ email });
+    }
+    if (loginType === "employee") {
+        return Employee.findOne({ email });
+    }
+    throw new AppError("Invalid login type", 400);
+};
+
+// Sign-Up Admin
+export const createAdmin = async (body = {}) => {
+    const { company_name, name, email, password } = body || {};
+
+    if (
+        typeof name !== "string" || !name.trim() ||
+        typeof email !== "string" || !email.trim() ||
+        typeof password !== "string" || !password
+    ) {
+        throw new AppError("Name, email and password are required", 400);
     }
 
-    const existingAdmin = await Admin.findOne({ email });
+    const normalizedEmail = normalizeEmail(email);
+    const existingAdmin = await Admin.findOne({ email: normalizedEmail });
 
     if (existingAdmin) {
-        throw new Error("Admin already exists");
+        throw new AppError("Admin already exists", 409);
     }
 
     const passwordHash = await hashPassword(password);
 
-    const admin = await Admin.create({
-        company_name,
-        name,
-        email,
-        passwordHash,
-        role: "admin",
-    });
+    let admin;
+    try {
+        admin = await Admin.create({
+            company_name,
+            name: name.trim(),
+            email: normalizedEmail,
+            passwordHash,
+            role: "admin",
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            throw new AppError("Admin already exists", 409);
+        }
+        if (error.name === "ValidationError") {
+            throw new AppError(error.message, 400);
+        }
+        throw error;
+    }
 
     return {
         message: "Admin created successfully",
@@ -43,43 +70,33 @@ export const createAdmin = async (body) => {
     };
 };
 
-// login Admin / Emp Users
-export const loginUser = async (body) => {
-    const { loginType, email, password } = body;
+// Login Admin / Employee Users
+export const loginUser = async (body = {}) => {
+    const { loginType, email, password } = body || {};
 
-    if (!loginType || !email || !password) {
-        throw new Error("Login type, email and password are required");
+    if (
+        typeof loginType !== "string" || !loginType ||
+        typeof email !== "string" || !email.trim() ||
+        typeof password !== "string" || !password
+    ) {
+        throw new AppError("Login type, email and password are required", 400);
     }
 
-    let user;
-
-    if (loginType === "admin") {
-        user = await Admin.findOne({
-            email: email,
-        });
-    } else if (loginType === "employee") {
-        user = await Employee.findOne({
-            email: email,
-        });
-    } else {
-        throw new Error("Invalid login type");
-    }
+    const normalizedEmail = normalizeEmail(email);
+    const user = await findUserByLoginType(loginType, normalizedEmail);
 
     if (!user) {
-        throw new Error("Invalid credentials");
+        throw new AppError("Invalid credentials", 401);
     }
 
     if (!user.isActive) {
-        throw new Error("Account is inactive");
+        throw new AppError("Account is inactive", 403);
     }
 
-    const isPasswordValid = await comparePassword(
-        password,
-        user.passwordHash
-    );
+    const isPasswordValid = await comparePassword(password, user.passwordHash);
 
     if (!isPasswordValid) {
-        throw new Error("Invalid credentials");
+        throw new AppError("Invalid credentials", 401);
     }
 
     const payload = {
@@ -91,7 +108,6 @@ export const loginUser = async (body) => {
     const refreshToken = generateRefreshToken(payload);
 
     const decodedRefreshToken = verifyRefreshToken(refreshToken);
-    // console.log("decodedRefreshToken", decodedRefreshToken);
 
     await redisClient.set(
         `refresh:${decodedRefreshToken.jti}`,
@@ -104,67 +120,58 @@ export const loginUser = async (body) => {
     return {
         accessToken,
         refreshToken,
-        requiresPasswordReset:
-            loginType === "employee" && user.isFirstLogin,
+        requiresPasswordReset: loginType === "employee" && user.isFirstLogin,
         role: user.role,
     };
 };
 
 // Reset Password
-export const resetUserPassword = async (body) => {
+export const resetUserPassword = async (body = {}) => {
     const {
         loginType,
         email,
         currentPassword,
         resetToken,
         newPassword,
-    } = body;
+    } = body || {};
 
-    if (!loginType || !email || !newPassword) {
-        throw new Error(
-            "Login type, email and new password are required"
-        );
+    if (
+        typeof loginType !== "string" || !loginType ||
+        typeof email !== "string" || !email.trim() ||
+        typeof newPassword !== "string" || !newPassword
+    ) {
+        throw new AppError("Login type, email and new password are required", 400);
     }
 
     if (!currentPassword && !resetToken) {
-        throw new Error(
-            "Current password or reset token is required"
-        );
+        throw new AppError("Current password or reset token is required", 400);
     }
 
     if (currentPassword && resetToken) {
-        throw new Error(
-            "Provide either current password or reset token, not both"
-        );
+        throw new AppError("Provide either current password or reset token, not both", 400);
     }
 
-    let user;
-
-    if (loginType === "admin") {
-        user = await Admin.findOne({ email });
-    } else if (loginType === "employee") {
-        user = await Employee.findOne({ email });
-    } else {
-        throw new Error("Invalid login type");
-    }
+    const normalizedEmail = normalizeEmail(email);
+    const user = await findUserByLoginType(loginType, normalizedEmail);
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
     if (!user.isActive) {
-        throw new Error("Account is inactive");
+        throw new AppError("Account is inactive", 403);
     }
 
     // First-login / current-password reset
     if (currentPassword) {
-        const isPasswordValid = await comparePassword(
-            currentPassword,
-            user.passwordHash
-        );
+        if (typeof currentPassword !== "string") {
+            throw new AppError("Invalid current password", 400);
+        }
+
+        const isPasswordValid = await comparePassword(currentPassword, user.passwordHash);
 
         if (!isPasswordValid) {
-            throw new Error("Current password is incorrect");
+            throw new AppError("Current password is incorrect", 401);
         }
     }
 
@@ -172,26 +179,25 @@ export const resetUserPassword = async (body) => {
     let hashedResetToken;
 
     if (resetToken) {
+        if (typeof resetToken !== "string") {
+            throw new AppError("Invalid reset token", 401);
+        }
+
         hashedResetToken = crypto
             .createHash("sha256")
             .update(resetToken)
             .digest("hex");
 
-        const resetData = await redisClient.get(
-            `password-reset:${hashedResetToken}`
-        );
+        const resetData = await redisClient.get(`password-reset:${hashedResetToken}`);
 
         if (!resetData) {
-            throw new Error("Invalid or expired reset token");
+            throw new AppError("Invalid or expired reset token", 401);
         }
 
         const parsedData = JSON.parse(resetData);
 
-        if (
-            parsedData.loginType !== loginType ||
-            parsedData.email !== email
-        ) {
-            throw new Error("Invalid reset token");
+        if (parsedData.loginType !== loginType || parsedData.email !== normalizedEmail) {
+            throw new AppError("Invalid reset token", 401);
         }
     }
 
@@ -207,9 +213,7 @@ export const resetUserPassword = async (body) => {
 
     // Delete reset token only after password is successfully saved
     if (hashedResetToken) {
-        await redisClient.del(
-            `password-reset:${hashedResetToken}`
-        );
+        await redisClient.del(`password-reset:${hashedResetToken}`);
     }
 
     return {
@@ -218,26 +222,29 @@ export const resetUserPassword = async (body) => {
     };
 };
 
-// Take the refresh token , verify it , and create a new Access Token
-export const refreshUserAccessToken = async (body) => {
-    const { refreshToken } = body;
+// Take the refresh token, verify it, and create a new Access Token
+export const refreshUserAccessToken = async (body = {}) => {
+    const { refreshToken } = body || {};
 
-    if (!refreshToken) {
-        throw new Error("Refresh token is required");
+    if (!refreshToken || typeof refreshToken !== "string") {
+        throw new AppError("Refresh token is required", 401);
     }
 
-    const decoded = verifyRefreshToken(refreshToken);
+    let decoded;
+    try {
+        decoded = verifyRefreshToken(refreshToken);
+    } catch {
+        throw new AppError("Invalid or expired refresh token", 401);
+    }
 
-    const storedUserId = await redisClient.get(
-        `refresh:${decoded.jti}`
-    );
+    const storedUserId = await redisClient.get(`refresh:${decoded.jti}`);
 
     if (!storedUserId) {
-        throw new Error("Invalid or expired refresh token");
+        throw new AppError("Invalid or expired refresh token", 401);
     }
 
     if (storedUserId !== decoded.userId.toString()) {
-        throw new Error("Invalid refresh token");
+        throw new AppError("Invalid refresh token", 401);
     }
 
     // Invalidate old refresh token
@@ -268,14 +275,19 @@ export const refreshUserAccessToken = async (body) => {
 };
 
 // Logout user
-export const logoutUser = async (body) => {
-    const { refreshToken } = body;
+export const logoutUser = async (body = {}) => {
+    const { refreshToken } = body || {};
 
-    if (!refreshToken) {
-        throw new Error("Refresh token is required");
+    if (!refreshToken || typeof refreshToken !== "string") {
+        throw new AppError("Refresh token is required", 401);
     }
 
-    const decoded = verifyRefreshToken(refreshToken);
+    let decoded;
+    try {
+        decoded = verifyRefreshToken(refreshToken);
+    } catch {
+        throw new AppError("Invalid or expired refresh token", 401);
+    }
 
     await redisClient.del(`refresh:${decoded.jti}`);
 
@@ -285,29 +297,25 @@ export const logoutUser = async (body) => {
 };
 
 // Forgot Password
-export const forgotPassword = async (body) => {
-    const { loginType, email } = body;
+export const forgotPassword = async (body = {}) => {
+    const { loginType, email } = body || {};
 
-    if (!loginType || !email) {
-        throw new Error("Login type and email are required");
+    if (
+        typeof loginType !== "string" || !loginType ||
+        typeof email !== "string" || !email.trim()
+    ) {
+        throw new AppError("Login type and email are required", 400);
     }
 
-    let user;
-
-    if (loginType === "admin") {
-        user = await Admin.findOne({ email });
-    } else if (loginType === "employee") {
-        user = await Employee.findOne({ email });
-    } else {
-        throw new Error("Invalid login type");
-    }
+    const normalizedEmail = normalizeEmail(email);
+    const user = await findUserByLoginType(loginType, normalizedEmail);
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
     if (!user.isActive) {
-        throw new Error("Account is inactive");
+        throw new AppError("Account is inactive", 403);
     }
 
     // OTP generation and email sending
@@ -319,7 +327,7 @@ export const forgotPassword = async (body) => {
         .digest("hex");
 
     await redisClient.set(
-        `otp:${loginType}:${email}`,
+        `otp:${loginType}:${normalizedEmail}`,
         hashedOtp,
         {
             EX: 10 * 60, // 10 minutes
@@ -340,32 +348,43 @@ export const forgotPassword = async (body) => {
 };
 
 // Verify OTP
-export const verifyOtp = async (body) => {
-    const { loginType, email, otp } = body;
+export const verifyOtp = async (body = {}) => {
+    const { loginType, email, otp } = body || {};
 
-    if (!loginType || !email || !otp) {
-        throw new Error("Login type, email and OTP are required");
+    if (
+        typeof loginType !== "string" || !loginType ||
+        typeof email !== "string" || !email.trim() ||
+        typeof otp !== "string" || !otp.trim()
+    ) {
+        throw new AppError("Login type, email and OTP are required", 400);
     }
 
-    const storedHashedOtp = await redisClient.get(
-        `otp:${loginType}:${email}`
-    );
+    if (loginType !== "admin" && loginType !== "employee") {
+        throw new AppError("Invalid login type", 400);
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const storedHashedOtp = await redisClient.get(`otp:${loginType}:${normalizedEmail}`);
 
     if (!storedHashedOtp) {
-        throw new Error("OTP expired or not found");
+        throw new AppError("OTP expired or not found", 400);
     }
 
     const hashedOtp = crypto
         .createHash("sha256")
-        .update(otp)
+        .update(otp.trim())
         .digest("hex");
 
-    if (hashedOtp !== storedHashedOtp) {
-        throw new Error("Invalid OTP");
+    const isOtpValid =
+        hashedOtp.length === storedHashedOtp.length &&
+        crypto.timingSafeEqual(Buffer.from(hashedOtp), Buffer.from(storedHashedOtp));
+
+    if (!isOtpValid) {
+        throw new AppError("Invalid OTP", 400);
     }
 
-    // OTP is valid → remove it
-    await redisClient.del(`otp:${loginType}:${email}`);
+    // OTP is valid -> remove it
+    await redisClient.del(`otp:${loginType}:${normalizedEmail}`);
 
     // Create temporary password-reset authorization
     const resetToken = crypto.randomBytes(32).toString("hex");
@@ -376,7 +395,7 @@ export const verifyOtp = async (body) => {
         `password-reset:${hashedResetToken}`,
         JSON.stringify({
             loginType,
-            email,
+            email: normalizedEmail,
         }),
         {
             EX: 10 * 60, // 10 minutes
@@ -391,7 +410,7 @@ export const verifyOtp = async (body) => {
 
 export const getMe = async ({ userId, role }) => {
     if (!userId || !role) {
-        throw new Error("User ID and role are required");
+        throw new AppError("User ID and role are required", 400);
     }
 
     let user;
@@ -400,11 +419,11 @@ export const getMe = async ({ userId, role }) => {
     } else if (role === "employee") {
         user = await Employee.findById(userId).lean();
     } else {
-        throw new Error("Invalid role");
+        throw new AppError("Invalid role", 400);
     }
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
     const response = {
@@ -424,4 +443,3 @@ export const getMe = async ({ userId, role }) => {
 
     return response;
 };
-

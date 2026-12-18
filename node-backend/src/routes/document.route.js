@@ -2,11 +2,12 @@ import { Router } from "express";
 import {
     uploadDocumentController,
     getDocumentsController,
+    getDocumentByIdController,
     deleteDocumentController,
 } from "../controllers/document.controller.js";
-import { authenticateUser } from "../middleware/auth.middleware.js";
-import { requireRole } from "../middleware/role.middleware.js";
+import { authenticateUser, requireAdmin } from "../middleware/auth.middleware.js";
 import { uploadPdf } from "../middleware/upload.middleware.js";
+import { AppError } from "../utils/AppError.js";
 
 const router = Router();
 
@@ -14,10 +15,7 @@ const router = Router();
 const handleUploadPdf = (req, res, next) => {
     uploadPdf(req, res, (err) => {
         if (err) {
-            return res.status(400).json({
-                success: false,
-                message: err.message || "File upload error",
-            });
+            return next(err instanceof AppError ? err : new AppError(err.message || "File upload error", 400));
         }
         next();
     });
@@ -27,7 +25,7 @@ const handleUploadPdf = (req, res, next) => {
 router.post(
     "/",
     authenticateUser,
-    requireRole("admin"),
+    requireAdmin,
     handleUploadPdf,
     uploadDocumentController
 );
@@ -35,11 +33,14 @@ router.post(
 // GET /api/documents - Any authenticated user (admin or employee)
 router.get("/", authenticateUser, getDocumentsController);
 
+// GET /api/documents/:id - Any authenticated user (admin or employee)
+router.get("/:id", authenticateUser, getDocumentByIdController);
+
 // DELETE /api/documents/:id - Admin only
 router.delete(
     "/:id",
     authenticateUser,
-    requireRole("admin"),
+    requireAdmin,
     deleteDocumentController
 );
 

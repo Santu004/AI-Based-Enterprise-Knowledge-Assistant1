@@ -1,89 +1,168 @@
 import mongoose from "mongoose";
+
+import { envConfig } from "../config/envConfig.js";
 import Document from "../models/document.schema.js";
-import { uploadPdfToCloudinary, deletePdfFromCloudinary } from "./cloudinary.service.js";
+import { removeTempFile, validatePdfMagicBytes } from "../middleware/upload.middleware.js";
+import { AppError } from "../utils/AppError.js";
+import { uploadPdfToCloudinary, deleteFromCloudinary } from "./cloudinary.service.js";
 import { ingestDocument, deleteDocumentVectors } from "./ai.service.js";
+
+const parsePositiveInt = (rawValue, defaultValue, maxValue, fieldName) => {
+    if (rawValue === undefined || rawValue === null || rawValue === "") {
+        return defaultValue;
+    }
+
+    const parsed = Number(rawValue);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new AppError(`Invalid ${fieldName} parameter`, 400);
+    }
+
+    return maxValue ? Math.min(parsed, maxValue) : parsed;
+};
 
 export const createDocumentAndStartIngestion = async ({ file, userId }) => {
     if (!file) {
-        const error = new Error("File is required");
-        error.statusCode = 400;
-        throw error;
+        throw new AppError("PDF file is required", 400);
     }
 
     if (!userId || !mongoose.isValidObjectId(userId)) {
-        const error = new Error("Invalid admin user ID");
-        error.statusCode = 400;
-        throw error;
+        await removeTempFile(file.path);
+        throw new AppError("Invalid admin user ID", 400);
     }
 
-    // Upload to Cloudinary
-    const uploadResult = await uploadPdfToCloudinary(file.buffer);
+    let uploadResult;
+    try {
+        await validatePdfMagicBytes(file);
+        uploadResult = await uploadPdfToCloudinary(file.path ?? file.buffer);
+    } finally {
+        await removeTempFile(file.path);
+    }
 
-    // Create Document record in Mongo as processing
     const document = await Document.create({
         filename: file.originalname,
-        cloudinaryUrl: uploadResult.url,
-        cloudinaryPublicId: uploadResult.publicId,
-        uploadedBy: userId,
+        fileUrl: uploadResult.secure_url,
+        publicId: uploadResult.public_id,
+        size: file.size || 0,
         status: "processing",
+        pages: 0,
+        chunks: 0,
+        error: null,
+        uploadedBy: userId,
     });
 
-    // Run ingestion in background (unawaited)
-    (async () => {
-        try {
-            console.log(`Starting background ingestion for document ${document._id}...`);
-            await ingestDocument({
-                fileUrl: uploadResult.url,
-                documentId: document._id.toString(),
-                filename: file.originalname,
-            });
+    const baseInternalUrl = envConfig.BACKEND_INTERNAL_URL.replace(/\/+$/, "");
+    const callbackUrl = `${baseInternalUrl}/api/internal/documents/${document._id}/status`;
 
-            await Document.findByIdAndUpdate(document._id, {
-                status: "completed",
-                errorMessage: null,
-            });
-            console.log(`Document ${document._id} (${file.originalname}) completed ingestion.`);
-        } catch (error) {
-            console.error(`Document ${document._id} ingestion error:`, error.message);
-            await Document.findByIdAndUpdate(document._id, {
-                status: "failed",
-                errorMessage: error.message || "Failed to ingest document",
-            });
+    try {
+        const ingestResult = await ingestDocument({
+            document_id: document._id.toString(),
+            filename: document.filename,
+            file_url: document.fileUrl,
+            callback_url: callbackUrl,
+        });
+
+        if (ingestResult.status === 202) {
+            return {
+                statusCode: 202,
+                document,
+            };
         }
-    })();
+
+        const pages = Number(ingestResult.data?.pages) || 0;
+        const chunks = Number(ingestResult.data?.chunks) || 0;
+
+        const completedDocument = await Document.findByIdAndUpdate(
+            document._id,
+            {
+                status: "completed",
+                pages,
+                chunks,
+                error: null,
+            },
+            { new: true }
+        );
+
+        return {
+            statusCode: 201,
+            document: completedDocument,
+        };
+    } catch (aiError) {
+        const rawMessage = aiError?.response?.data?.detail || aiError?.message || "Failed to ingest document";
+        const cleanError = String(rawMessage).slice(0, 500);
+
+        await Document.findByIdAndUpdate(document._id, {
+            status: "failed",
+            error: cleanError,
+        });
+
+        throw new AppError("Document uploaded, but AI ingestion failed", 502);
+    }
+};
+
+export const getDocuments = async ({ role, limit, page } = {}) => {
+    const parsedLimit = parsePositiveInt(limit, 20, 100, "limit");
+    const parsedPage = parsePositiveInt(page, 1, null, "page");
+
+    const filter = role === "admin" ? {} : { status: "completed" };
+    const selectFields = role === "admin"
+        ? "_id filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
+        : "_id filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
+
+    const [documents, total] = await Promise.all([
+        Document.find(filter)
+            .sort({ createdAt: -1, _id: -1 })
+            .skip((parsedPage - 1) * parsedLimit)
+            .limit(parsedLimit)
+            .select(selectFields)
+            .populate("uploadedBy", "name email role")
+            .lean(),
+        Document.countDocuments(filter),
+    ]);
+
+    return {
+        documents,
+        pagination: {
+            page: parsedPage,
+            limit: parsedLimit,
+            total,
+            totalPages: Math.ceil(total / parsedLimit) || 1,
+        },
+    };
+};
+
+export const getDocumentById = async ({ documentId, role }) => {
+    if (!documentId || !mongoose.isValidObjectId(documentId)) {
+        throw new AppError("Invalid document ID", 400);
+    }
+
+    const filter = role === "admin"
+        ? { _id: documentId }
+        : { _id: documentId, status: "completed" };
+
+    const selectFields = role === "admin"
+        ? "_id filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
+        : "_id filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
+
+    const document = await Document.findOne(filter)
+        .select(selectFields)
+        .populate("uploadedBy", "name email role")
+        .lean();
+
+    if (!document) {
+        throw new AppError("Document not found", 404);
+    }
 
     return document;
 };
 
-export const getDocuments = async ({ role }) => {
-    if (role === "admin") {
-        const documents = await Document.find()
-            .sort({ createdAt: -1 })
-            .select("_id filename status cloudinaryUrl errorMessage createdAt")
-            .lean();
-        return documents;
-    }
-
-    // Employees only see completed documents and no errorMessage
-    const documents = await Document.find({ status: "completed" })
-        .sort({ createdAt: -1 })
-        .select("_id filename status cloudinaryUrl createdAt")
-        .lean();
-    return documents;
-};
-
 export const deleteDocument = async ({ documentId }) => {
     if (!documentId || !mongoose.isValidObjectId(documentId)) {
-        const error = new Error("Invalid document ID");
-        error.statusCode = 400;
-        throw error;
+        throw new AppError("Invalid document ID", 400);
     }
 
     const document = await Document.findById(documentId);
     if (!document) {
-        const error = new Error("Document not found");
-        error.statusCode = 404;
-        throw error;
+        throw new AppError("Document not found", 404);
     }
 
     // 1. Delete vectors through AI service first
@@ -91,24 +170,71 @@ export const deleteDocument = async ({ documentId }) => {
         await deleteDocumentVectors(documentId);
     } catch (aiError) {
         console.error("AI service vector deletion failed:", aiError.message);
-        const error = new Error("Failed to delete document vectors from AI service");
-        error.statusCode = 502;
-        throw error;
+        throw new AppError("Failed to delete document vectors from AI service", 502);
     }
 
     // 2. Delete Cloudinary file
-    if (document.cloudinaryPublicId) {
-        try {
-            await deletePdfFromCloudinary(document.cloudinaryPublicId);
-        } catch (cloudErr) {
-            console.error("Cloudinary file deletion warning:", cloudErr.message);
-        }
+    if (document.publicId) {
+        await deleteFromCloudinary(document.publicId);
     }
 
     // 3. Delete Mongo record
     await Document.findByIdAndDelete(documentId);
 
     return { message: "Document deleted successfully" };
+};
+
+export const updateDocumentStatus = async ({
+    documentId,
+    status,
+    pages,
+    chunks,
+    error,
+}) => {
+    if (!documentId || !mongoose.isValidObjectId(documentId)) {
+        throw new AppError("Invalid document ID", 400);
+    }
+
+    const allowedStatuses = ["processing", "completed", "failed"];
+    if (typeof status !== "string" || !allowedStatuses.includes(status)) {
+        throw new AppError("Invalid document status", 400);
+    }
+
+    const updateFields = { status };
+
+    if (pages !== undefined) {
+        const parsedPages = Number(pages);
+        if (!Number.isFinite(parsedPages) || parsedPages < 0) {
+            throw new AppError("Invalid pages count", 400);
+        }
+        updateFields.pages = parsedPages;
+    }
+
+    if (chunks !== undefined) {
+        const parsedChunks = Number(chunks);
+        if (!Number.isFinite(parsedChunks) || parsedChunks < 0) {
+            throw new AppError("Invalid chunks count", 400);
+        }
+        updateFields.chunks = parsedChunks;
+    }
+
+    if (error !== undefined) {
+        updateFields.error = error === null ? null : String(error).slice(0, 500);
+    } else if (status === "completed") {
+        updateFields.error = null;
+    }
+
+    const document = await Document.findByIdAndUpdate(
+        documentId,
+        updateFields,
+        { new: true, runValidators: true }
+    );
+
+    if (!document) {
+        throw new AppError("Document not found", 404);
+    }
+
+    return document;
 };
 
 export const cleanupStaleProcessingDocuments = async () => {
@@ -120,7 +246,7 @@ export const cleanupStaleProcessingDocuments = async () => {
         },
         {
             status: "failed",
-            errorMessage: "Processing timed out or server restarted",
+            error: "Processing timed out or server restarted",
         }
     );
 
