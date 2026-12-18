@@ -58,3 +58,5 @@ PROJECT_PLAN.md
 IMPROVEMENTS.md
 ai-service/tests/
 node-backend/tests/
+
+ai-service/eval/
