@@ -60,3 +60,5 @@ ai-service/tests/
 node-backend/tests/
 
 ai-service/eval/
+
+ai-service/pdf/
