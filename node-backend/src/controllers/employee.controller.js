@@ -5,7 +5,7 @@ import { createEmployee, createEmployeesFromExcel } from "../services/employee.s
 // Create a single employee
 export const createEmployeeController = async (req, res, next) => {
     try {
-        const result = await createEmployee(req.body);
+        const result = await createEmployee(req.body, req.user.companyId);
 
         res.status(201).json(result);
     } catch (error) {
@@ -23,7 +23,7 @@ export const importEmployees = async (req, res, next) => {
         const cloudinaryFile = await uploadExcelToCloudinary(req.file.buffer);
 
         // 2. Process Excel
-        const result = await createEmployeesFromExcel(cloudinaryFile.url);
+        const result = await createEmployeesFromExcel(cloudinaryFile.url, req.user.companyId);
 
         // 3. Delete Excel after successful processing
         await deleteExcelFromCloudinary(cloudinaryFile.publicId);

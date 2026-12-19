@@ -1,6 +1,12 @@
 import mongoose, { Schema } from "mongoose";
 
 const docSchema = new Schema({
+    companyId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "company",
+        required: true,
+        index: true,
+    },
     filename: {
         type: String,
         required: true,

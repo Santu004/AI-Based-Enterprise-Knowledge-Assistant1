@@ -1,5 +1,6 @@
 import {
     createAdmin,
+    createAdminInCompany,
     loginUser,
     resetUserPassword,
     refreshUserAccessToken,
@@ -81,6 +82,16 @@ export const signupAdmin = async (req, res, next) => {
     }
 };
 
+export const createAdminInCompanyController = async (req, res, next) => {
+    try {
+        const result = await createAdminInCompany(getSafeBody(req), req.user.companyId);
+
+        res.status(201).json(result);
+    } catch (error) {
+        next(error);
+    }
+};
+
 export const adminLogin = createLoginHandler("admin");
 export const employeeLogin = createLoginHandler("employee");
 
@@ -143,6 +154,7 @@ export const getMeController = async (req, res, next) => {
         const result = await getMe({
             userId: req.user.userId,
             role: req.user.role,
+            companyId: req.user.companyId,
         });
 
         res.status(200).json(result);

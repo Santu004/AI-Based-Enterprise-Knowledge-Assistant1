@@ -46,10 +46,20 @@ async def delete_document_vectors(document_id: str) -> None:
         raise
 
 
-async def add_documents(chunks: list[Document], document_id: str, filename: str) -> list[str]:
+async def add_documents(
+    chunks: list[Document],
+    document_id: str,
+    filename: str,
+    company_id: str,
+) -> list[str]:
     """
-    Remove any prior vectors for document_id, then embed and upsert new chunks.
+    Remove any prior vectors for document_id, then embed and upsert new chunks
+    stamped with company_id metadata.
     """
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     await delete_document_vectors(document_id)
 
     if not chunks:
@@ -58,6 +68,7 @@ async def add_documents(chunks: list[Document], document_id: str, filename: str)
 
     ids: list[str] = []
     for index, chunk in enumerate(chunks):
+        chunk.metadata["company_id"] = normalized_company_id
         chunk.metadata["document_id"] = document_id
         chunk.metadata["filename"] = filename
         chunk.metadata["chunk_index"] = index

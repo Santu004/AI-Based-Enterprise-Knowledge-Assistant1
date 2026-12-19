@@ -32,6 +32,8 @@ export const envConfig = {
     AI_SERVICE_URL: process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000',
     BACKEND_INTERNAL_URL: process.env.BACKEND_INTERNAL_URL || `http://127.0.0.1:${port}`,
     INTERNAL_API_KEY: process.env.INTERNAL_API_KEY,
+    ADMIN_SIGNUP_KEY: process.env.ADMIN_SIGNUP_KEY,
+    TRUST_PROXY_HOPS: process.env.TRUST_PROXY_HOPS,
     CORS_ORIGIN: corsOrigins.length > 0 ? corsOrigins : ['http://localhost:5173'],
     CLIENT_ORIGIN: corsOrigins[0] || 'http://localhost:5173',
 };

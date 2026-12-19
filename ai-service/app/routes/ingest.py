@@ -2,7 +2,7 @@ import os
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.logger import logger
 from app.core.resilience import map_upstream_exception, retry_async
@@ -16,8 +16,17 @@ router = APIRouter(dependencies=[Depends(verify_internal_key)])
 class IngestRequest(BaseModel):
     file_url: str = Field(..., min_length=1)
     document_id: str = Field(..., min_length=1)
+    company_id: str = Field(..., min_length=1)
     filename: str = Field(..., min_length=1)
     callback_url: str | None = None
+
+    @field_validator("company_id")
+    @classmethod
+    def validate_company_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("company_id must not be blank")
+        return stripped
 
 
 async def _send_ingest_callback(callback_url: str, payload: dict) -> None:
@@ -46,14 +55,21 @@ async def _run_ingest_background(
     *,
     file_url: str,
     document_id: str,
+    company_id: str,
     filename: str,
     callback_url: str | None,
 ) -> None:
-    logger.info("Background ingestion started | document_id=%s filename=%s", document_id, filename)
+    logger.info(
+        "Background ingestion started | company_id=%s document_id=%s filename=%s",
+        company_id,
+        document_id,
+        filename,
+    )
     try:
         result = await ingest_document(
             file_url=file_url,
             document_id=document_id,
+            company_id=company_id,
             filename=filename,
         )
         pages = int(result.get("pages", 0)) if isinstance(result, dict) else 0
@@ -108,6 +124,7 @@ async def ingest(request: IngestRequest, background_tasks: BackgroundTasks):
             _run_ingest_background,
             file_url=request.file_url,
             document_id=request.document_id,
+            company_id=request.company_id,
             filename=request.filename,
             callback_url=request.callback_url,
         )

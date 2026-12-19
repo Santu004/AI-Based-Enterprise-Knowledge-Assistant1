@@ -20,7 +20,13 @@ const parsePositiveInt = (rawValue, defaultValue, maxValue, fieldName) => {
     return maxValue ? Math.min(parsed, maxValue) : parsed;
 };
 
-export const createDocumentAndStartIngestion = async ({ file, userId }) => {
+const assertValidCompanyId = (companyId) => {
+    if (!companyId || !mongoose.isValidObjectId(companyId)) {
+        throw new AppError("Invalid company ID", 400);
+    }
+};
+
+export const createDocumentAndStartIngestion = async ({ file, userId, companyId }) => {
     if (!file) {
         throw new AppError("PDF file is required", 400);
     }
@@ -28,6 +34,11 @@ export const createDocumentAndStartIngestion = async ({ file, userId }) => {
     if (!userId || !mongoose.isValidObjectId(userId)) {
         await removeTempFile(file.path);
         throw new AppError("Invalid admin user ID", 400);
+    }
+
+    if (!companyId || !mongoose.isValidObjectId(companyId)) {
+        await removeTempFile(file.path);
+        throw new AppError("Invalid company ID", 400);
     }
 
     let uploadResult;
@@ -39,6 +50,7 @@ export const createDocumentAndStartIngestion = async ({ file, userId }) => {
     }
 
     const document = await Document.create({
+        companyId,
         filename: file.originalname,
         fileUrl: uploadResult.secure_url,
         publicId: uploadResult.public_id,
@@ -56,6 +68,7 @@ export const createDocumentAndStartIngestion = async ({ file, userId }) => {
     try {
         const ingestResult = await ingestDocument({
             document_id: document._id.toString(),
+            company_id: String(companyId),
             filename: document.filename,
             file_url: document.fileUrl,
             callback_url: callbackUrl,
@@ -71,8 +84,8 @@ export const createDocumentAndStartIngestion = async ({ file, userId }) => {
         const pages = Number(ingestResult.data?.pages) || 0;
         const chunks = Number(ingestResult.data?.chunks) || 0;
 
-        const completedDocument = await Document.findByIdAndUpdate(
-            document._id,
+        const completedDocument = await Document.findOneAndUpdate(
+            { _id: document._id, companyId },
             {
                 status: "completed",
                 pages,
@@ -90,23 +103,30 @@ export const createDocumentAndStartIngestion = async ({ file, userId }) => {
         const rawMessage = aiError?.response?.data?.detail || aiError?.message || "Failed to ingest document";
         const cleanError = String(rawMessage).slice(0, 500);
 
-        await Document.findByIdAndUpdate(document._id, {
-            status: "failed",
-            error: cleanError,
-        });
+        await Document.findOneAndUpdate(
+            { _id: document._id, companyId },
+            {
+                status: "failed",
+                error: cleanError,
+            }
+        );
 
         throw new AppError("Document uploaded, but AI ingestion failed", 502);
     }
 };
 
-export const getDocuments = async ({ role, limit, page } = {}) => {
+export const getDocuments = async ({ role, companyId, limit, page } = {}) => {
+    assertValidCompanyId(companyId);
+
     const parsedLimit = parsePositiveInt(limit, 20, 100, "limit");
     const parsedPage = parsePositiveInt(page, 1, null, "page");
 
-    const filter = role === "admin" ? {} : { status: "completed" };
+    const filter = role === "admin"
+        ? { companyId }
+        : { companyId, status: "completed" };
     const selectFields = role === "admin"
-        ? "_id filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
-        : "_id filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
+        ? "_id companyId filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
+        : "_id companyId filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
 
     const [documents, total] = await Promise.all([
         Document.find(filter)
@@ -130,18 +150,20 @@ export const getDocuments = async ({ role, limit, page } = {}) => {
     };
 };
 
-export const getDocumentById = async ({ documentId, role }) => {
+export const getDocumentById = async ({ documentId, role, companyId }) => {
+    assertValidCompanyId(companyId);
+
     if (!documentId || !mongoose.isValidObjectId(documentId)) {
         throw new AppError("Invalid document ID", 400);
     }
 
     const filter = role === "admin"
-        ? { _id: documentId }
-        : { _id: documentId, status: "completed" };
+        ? { _id: documentId, companyId }
+        : { _id: documentId, companyId, status: "completed" };
 
     const selectFields = role === "admin"
-        ? "_id filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
-        : "_id filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
+        ? "_id companyId filename fileUrl publicId size status pages chunks error uploadedBy createdAt updatedAt"
+        : "_id companyId filename fileUrl size status pages chunks uploadedBy createdAt updatedAt";
 
     const document = await Document.findOne(filter)
         .select(selectFields)
@@ -155,12 +177,14 @@ export const getDocumentById = async ({ documentId, role }) => {
     return document;
 };
 
-export const deleteDocument = async ({ documentId }) => {
+export const deleteDocument = async ({ documentId, companyId }) => {
+    assertValidCompanyId(companyId);
+
     if (!documentId || !mongoose.isValidObjectId(documentId)) {
         throw new AppError("Invalid document ID", 400);
     }
 
-    const document = await Document.findById(documentId);
+    const document = await Document.findOne({ _id: documentId, companyId });
     if (!document) {
         throw new AppError("Document not found", 404);
     }
@@ -179,7 +203,7 @@ export const deleteDocument = async ({ documentId }) => {
     }
 
     // 3. Delete Mongo record
-    await Document.findByIdAndDelete(documentId);
+    await Document.findOneAndDelete({ _id: documentId, companyId });
 
     return { message: "Document deleted successfully" };
 };

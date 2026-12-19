@@ -10,10 +10,19 @@ from app.service.file_service import delete_pdf_temp_file, download_pdf
 
 
 # Upload (Ingest) a Document
-async def ingest_document(file_url: str, document_id: str, filename: str) -> dict:
+async def ingest_document(
+    file_url: str,
+    document_id: str,
+    filename: str,
+    company_id: str,
+) -> dict:
     """
-    Download, parse, chunk, embed, and store a document in Pinecone.
+    Download, parse, chunk, embed, and store a company-scoped document in Pinecone.
     """
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     temp_file_path: Path | None = None
 
     try:
@@ -31,6 +40,7 @@ async def ingest_document(file_url: str, document_id: str, filename: str) -> dic
             chunks=chunks,
             document_id=document_id,
             filename=filename,
+            company_id=normalized_company_id,
         )
 
         page_numbers = [
@@ -70,14 +80,20 @@ async def delete_document(document_id: str) -> dict:
 
 async def answer_question(
     question: str,
+    company_id: str,
     document_id: str | None = None,
     chat_history: list[dict] | None = None,
 ) -> dict:
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     try:
         initial_state = {
             "question": question,
             "rewritten_ques": None,
             "chat_history": chat_history or [],
+            "company_id": normalized_company_id,
             "document_id": document_id,
             "documents": [],
             "has_retrieved": False,

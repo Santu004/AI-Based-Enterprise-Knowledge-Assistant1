@@ -12,19 +12,22 @@ from app.rag.vector_store import get_vector_store
 # Retrieve Documents from Pinecone Vector Store
 async def retrieve_documents(
     query: str,
+    company_id: str,
     document_id: str | None = None,
     top_k: int = RETRIEVAL_TOP_K,
 ) -> list[tuple[Document, float]]:
     """
-    Retrieve the most relevant document chunks for a user query.
+    Retrieve the most relevant document chunks for a user query scoped to company_id.
     """
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     vector_store = await asyncio.to_thread(get_vector_store)
 
-    search_filter = None
+    search_filter = {"company_id": normalized_company_id}
     if document_id:
-        search_filter = {
-            "document_id": document_id,
-        }
+        search_filter["document_id"] = document_id
 
     results = await retry_async(
         lambda: vector_store.asimilarity_search_with_relevance_scores(

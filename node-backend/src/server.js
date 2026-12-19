@@ -1,3 +1,5 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -17,6 +19,7 @@ import { cleanupStaleProcessingDocuments } from "./services/document.service.js"
 const app = express();
 const allowList = envConfig.CORS_ORIGIN;
 
+app.set("trust proxy", Number(envConfig.TRUST_PROXY_HOPS) || 0);
 app.use(helmet());
 app.use(cors({
     origin: allowList,
@@ -74,4 +77,17 @@ const startServer = async () => {
     }
 };
 
-startServer();
+const currentFile = path.resolve(fileURLToPath(import.meta.url));
+const entryFile = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const isDirectRun =
+    Boolean(entryFile) &&
+    (process.platform === "win32"
+        ? currentFile.toLowerCase() === entryFile.toLowerCase()
+        : currentFile === entryFile);
+
+if (isDirectRun) {
+    startServer();
+}
+
+export { app, startServer };
+export default app;

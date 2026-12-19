@@ -11,9 +11,14 @@ import {
     adminVerifyOtp,
     employeeVerifyOtp,
     signupAdmin,
+    createAdminInCompanyController,
     getMeController,
 } from "../controllers/auth.controller.js";
-import { authenticateUser } from "../middleware/auth.middleware.js";
+import {
+    authenticateUser,
+    requireAdmin,
+    requireAdminSignupKey,
+} from "../middleware/auth.middleware.js";
 import {
     loginRateLimiter,
     otpAndResetRateLimiter,
@@ -24,8 +29,11 @@ const router = Router();
 // Get Current User Profile
 router.get("/me", authenticateUser, getMeController);
 
-// Admin Sign Up
-router.post("/admin/signup", signupAdmin);
+// Admin Sign Up (owner-only signup key)
+router.post("/admin/signup", loginRateLimiter, requireAdminSignupKey, signupAdmin);
+
+// Create additional Admin inside caller's own company
+router.post("/admin/create", authenticateUser, requireAdmin, createAdminInCompanyController);
 
 // Admin Login
 router.post("/admin/login", loginRateLimiter, adminLogin);

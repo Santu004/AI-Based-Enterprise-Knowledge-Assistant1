@@ -1,10 +1,15 @@
 import mongoose, { Schema } from "mongoose";
 
 const empSchema = new Schema({
+    companyId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "company",
+        required: true,
+        index: true,
+    },
     empId: {
         type: String,
         required: true,
-        unique: true,
     },
     department: {
         type: String,
@@ -46,7 +51,9 @@ const empSchema = new Schema({
         enum: ["pending", "sent", "failed"],
         default: "pending"
     },
-}, { timestamps: true})
+}, { timestamps: true });
+
+empSchema.index({ companyId: 1, empId: 1 }, { unique: true });
 
 const Employee = mongoose.model("employee", empSchema);
 export default Employee;

@@ -10,8 +10,9 @@ import {
 export const createChatController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
 
-        if (!employeeId) {
+        if (!employeeId || !companyId) {
             throw new AppError("Authentication required", 401);
         }
 
@@ -32,6 +33,7 @@ export const createChatController = async (req, res, next) => {
 
         const chat = await createChat(
             employeeId,
+            companyId,
             chatTitle,
             documentId || null
         );
@@ -50,12 +52,13 @@ export const createChatController = async (req, res, next) => {
 export const getEmployeeChatsController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
 
-        if (!employeeId) {
+        if (!employeeId || !companyId) {
             throw new AppError("Authentication required", 401);
         }
 
-        const result = await getEmployeeChats(employeeId, {
+        const result = await getEmployeeChats(employeeId, companyId, {
             limit: req.query.limit,
             before: req.query.before,
         });
@@ -74,9 +77,10 @@ export const getEmployeeChatsController = async (req, res, next) => {
 export const getChatWithMessagesController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
         const { chatId } = req.params;
 
-        if (!employeeId) {
+        if (!employeeId || !companyId) {
             throw new AppError("Authentication required", 401);
         }
 
@@ -84,7 +88,7 @@ export const getChatWithMessagesController = async (req, res, next) => {
             throw new AppError("Chat ID is required", 400);
         }
 
-        const result = await getChatWithMessages(chatId, employeeId, {
+        const result = await getChatWithMessages(chatId, employeeId, companyId, {
             limit: req.query.limit,
             before: req.query.before,
         });
@@ -100,14 +104,15 @@ export const getChatWithMessagesController = async (req, res, next) => {
     }
 };
 
-// Send a message in a chat
+// Send a message in a chat 
 export const sendMessageController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
         const { chatId } = req.params;
         const { content } = req.body || {};
 
-        if (!employeeId) {
+        if (!employeeId || !companyId) {
             throw new AppError("Authentication required", 401);
         }
 
@@ -123,7 +128,7 @@ export const sendMessageController = async (req, res, next) => {
             throw new AppError("Message cannot be empty", 400);
         }
 
-        const result = await sendMessage(chatId, employeeId, content);
+        const result = await sendMessage(chatId, employeeId, companyId, content);
 
         return res.status(200).json({
             success: true,

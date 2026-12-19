@@ -1,9 +1,11 @@
 import mongoose, { Schema } from "mongoose";
 
 const adminSchema = new Schema({
-    company_name: {
-        type: String,
-        trim: true,
+    companyId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "company",
+        required: true,
+        index: true,
     },
     name: {
         type: String,
@@ -27,6 +29,14 @@ const adminSchema = new Schema({
         type: String,
         enum: ["admin"],
         default: "admin",
+    },
+    isFirstLogin: {
+        type: Boolean,
+        default: true,
+    },
+    tempPasswordExpiresAt: {
+        type: Date,
+        default: null,
     },
     isActive: {
         type: Boolean,

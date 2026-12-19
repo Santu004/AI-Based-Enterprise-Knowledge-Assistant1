@@ -81,16 +81,22 @@ def is_fallback_or_refusal(answer: str, max_index: int = 0) -> bool:
 # Retrieve Node
 async def retrieve_node(state: RAGState) -> dict:
     """
-    Retrieve relevant document chunks from Pinecone.
+    Retrieve relevant document chunks from Pinecone scoped to state["company_id"].
     """
     question = state["question"]
     rewritten_ques = state.get("rewritten_ques")
+    company_id = state.get("company_id")
     document_id = state.get("document_id")
+
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
 
     search_query = rewritten_ques or question
 
     result_documents = await retrieve_documents(
         query=search_query,
+        company_id=normalized_company_id,
         document_id=document_id,
     )
 

@@ -64,9 +64,16 @@ const buildAutoTitle = (question) => {
     return `${collapsed.slice(0, 57).trimEnd()}...`;
 };
 
+const assertValidCompanyId = (companyId) => {
+    if (!companyId || !mongoose.isValidObjectId(companyId)) {
+        throw new AppError("Invalid company ID", 400);
+    }
+};
+
 // Create a new chat
 export const createChat = async (
     employeeId,
+    companyId,
     title = "New Chat",
     documentId = null
 ) => {
@@ -78,18 +85,24 @@ export const createChat = async (
         throw new AppError("Invalid employee ID", 400);
     }
 
+    assertValidCompanyId(companyId);
+
     if (documentId) {
         if (!mongoose.isValidObjectId(documentId)) {
             throw new AppError("Invalid document ID", 400);
         }
 
-        const document = await Document.findById(documentId);
-        if (!document || document.status !== "completed") {
-            throw new AppError("Document not found or not completed", 400);
+        const document = await Document.findOne({ _id: documentId, companyId });
+        if (!document) {
+            throw new AppError("Document not found", 404);
+        }
+        if (document.status !== "completed") {
+            throw new AppError("Document is not ready for chat", 400);
         }
     }
 
     const chat = await Chat.create({
+        companyId,
         employeeId,
         title,
         documentId,
@@ -98,8 +111,8 @@ export const createChat = async (
     return chat;
 };
 
-// Get all chats belonging to an employee (cursor-paginated by updatedAt / _id)
-export const getEmployeeChats = async (employeeId, { limit, before } = {}) => {
+// Get all chats belonging to an employee within their company (cursor-paginated by updatedAt / _id)
+export const getEmployeeChats = async (employeeId, companyId, { limit, before } = {}) => {
     if (!employeeId) {
         throw new AppError("Employee ID is required", 400);
     }
@@ -108,8 +121,10 @@ export const getEmployeeChats = async (employeeId, { limit, before } = {}) => {
         throw new AppError("Invalid employee ID", 400);
     }
 
+    assertValidCompanyId(companyId);
+
     const parsedLimit = parseLimit(limit);
-    const baseQuery = { employeeId };
+    const baseQuery = { employeeId, companyId };
     const beforeFilter = await buildBeforeFilter({
         before,
         dateField: "updatedAt",
@@ -141,8 +156,8 @@ export const getEmployeeChats = async (employeeId, { limit, before } = {}) => {
     };
 };
 
-// Get one chat belonging to the employee
-export const getChatById = async (chatId, employeeId) => {
+// Get one chat belonging to the employee within their company
+export const getChatById = async (chatId, employeeId, companyId) => {
     if (!chatId) {
         throw new AppError("Chat ID is required", 400);
     }
@@ -159,9 +174,12 @@ export const getChatById = async (chatId, employeeId) => {
         throw new AppError("Invalid employee ID", 400);
     }
 
+    assertValidCompanyId(companyId);
+
     const chat = await Chat.findOne({
         _id: chatId,
         employeeId,
+        companyId,
     }).lean();
 
     if (!chat) {
@@ -175,9 +193,10 @@ export const getChatById = async (chatId, employeeId) => {
 export const getChatWithMessages = async (
     chatId,
     employeeId,
+    companyId,
     { limit, before } = {}
 ) => {
-    const chat = await getChatById(chatId, employeeId);
+    const chat = await getChatById(chatId, employeeId, companyId);
 
     const parsedLimit = parseLimit(limit);
     const baseQuery = { chatId };
@@ -238,10 +257,11 @@ export const getPreviousMessages = async (chatId) => {
 export const sendMessage = async (
     chatId,
     employeeId,
+    companyId,
     content
 ) => {
-    // 1. Verify chat exists and belongs to employee
-    const chat = await getChatById(chatId, employeeId);
+    // 1. Verify chat exists and belongs to employee and company
+    const chat = await getChatById(chatId, employeeId, companyId);
 
     // 2. Validate message
     if (typeof content !== "string") {
@@ -277,16 +297,20 @@ export const sendMessage = async (
     // 6. Auto-title chat on first message if title is still default/empty
     const isDefaultTitle = !chat.title || chat.title.trim() === "" || chat.title.trim() === "New Chat";
     if (!anyExistingMessage && isDefaultTitle) {
-        await Chat.findByIdAndUpdate(chatId, {
-            title: buildAutoTitle(messageContent),
-            $currentDate: { updatedAt: true },
-        });
+        await Chat.findOneAndUpdate(
+            { _id: chatId, employeeId, companyId },
+            {
+                title: buildAutoTitle(messageContent),
+                $currentDate: { updatedAt: true },
+            }
+        );
     }
 
     try {
-        // 7. Ask the AI service
+        // 7. Ask the AI service (strictly scoped by companyId from JWT)
         const aiResponse = await queryAI({
             question: messageContent,
+            companyId: String(companyId),
             documentId: chat.documentId || null,
             chatHistory,
         });
@@ -309,9 +333,12 @@ export const sendMessage = async (
             status: "ok",
         });
 
-        await Chat.findByIdAndUpdate(chatId, {
-            $currentDate: { updatedAt: true },
-        });
+        await Chat.findOneAndUpdate(
+            { _id: chatId, employeeId, companyId },
+            {
+                $currentDate: { updatedAt: true },
+            }
+        );
 
         return {
             userMessage,
@@ -328,9 +355,12 @@ export const sendMessage = async (
             status: "failed",
         });
 
-        await Chat.findByIdAndUpdate(chatId, {
-            $currentDate: { updatedAt: true },
-        });
+        await Chat.findOneAndUpdate(
+            { _id: chatId, employeeId, companyId },
+            {
+                $currentDate: { updatedAt: true },
+            }
+        );
 
         return {
             userMessage,

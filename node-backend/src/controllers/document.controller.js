@@ -16,6 +16,7 @@ export const uploadDocumentController = async (req, res, next) => {
         const result = await createDocumentAndStartIngestion({
             file: req.file,
             userId: req.user.userId,
+            companyId: req.user.companyId,
         });
 
         return res.status(result.statusCode).json({
@@ -31,6 +32,7 @@ export const getDocumentsController = async (req, res, next) => {
     try {
         const result = await getDocuments({
             role: req.user.role,
+            companyId: req.user.companyId,
             limit: req.query.limit,
             page: req.query.page,
         });
@@ -50,6 +52,7 @@ export const getDocumentByIdController = async (req, res, next) => {
         const document = await getDocumentById({
             documentId: req.params.id,
             role: req.user.role,
+            companyId: req.user.companyId,
         });
 
         return res.status(200).json({
@@ -65,6 +68,7 @@ export const deleteDocumentController = async (req, res, next) => {
     try {
         const result = await deleteDocument({
             documentId: req.params.id,
+            companyId: req.user.companyId,
         });
 
         return res.status(200).json({

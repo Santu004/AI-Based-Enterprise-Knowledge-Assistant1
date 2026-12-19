@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import mongoose from "mongoose";
 import XLSX from "xlsx";
 
 import Employee from "../models/employee.schema.js";
@@ -6,7 +7,15 @@ import { AppError } from "../utils/AppError.js";
 import { hashPassword } from "../utils/hash.js";
 import { sendEmployeeCredentialsToMail } from "./email.service.js";
 
-export const createEmployee = async (body = {}) => {
+const assertValidCompanyId = (companyId) => {
+    if (!companyId || !mongoose.isValidObjectId(companyId)) {
+        throw new AppError("Invalid company ID", 400);
+    }
+};
+
+export const createEmployee = async (body = {}, companyId) => {
+    assertValidCompanyId(companyId);
+
     const {
         empId,
         department,
@@ -33,7 +42,7 @@ export const createEmployee = async (body = {}) => {
 
     const existingEmployee = await Employee.findOne({
         $or: [
-            { empId: normalizedEmpId },
+            { companyId, empId: normalizedEmpId },
             { email: normalizedEmail },
         ],
     });
@@ -53,6 +62,7 @@ export const createEmployee = async (body = {}) => {
     let employee;
     try {
         employee = await Employee.create({
+            companyId,
             empId: normalizedEmpId,
             department: normalizedDepartment,
             name: normalizedName,
@@ -100,7 +110,8 @@ export const createEmployee = async (body = {}) => {
 
 // empId | department | name | email
 // Import employees from Excel
-export const createEmployeesFromExcel = async (fileUrl) => {
+export const createEmployeesFromExcel = async (fileUrl, companyId) => {
+    assertValidCompanyId(companyId);
 
     // 1. Download Excel file from Cloudinary**
     const response = await fetch(fileUrl);
@@ -186,7 +197,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
         const existingEmployee =
             await Employee.findOne({
                 $or: [
-                    { empId: normalizedEmpId },
+                    { companyId, empId: normalizedEmpId },
                     { email: normalizedEmail },
                 ],
             });
@@ -226,6 +237,7 @@ export const createEmployeesFromExcel = async (fileUrl) => {
 
             const employee =
                 await Employee.create({
+                    companyId,
                     empId: normalizedEmpId,
                     department,
                     name,
