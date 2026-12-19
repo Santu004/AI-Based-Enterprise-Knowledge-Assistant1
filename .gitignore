@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.py[cod]
+*.pyc
 .venv/
 venv/
 env/
@@ -17,8 +18,15 @@ build/
 
 # Environment / secrets
 .env
+**/.env
 .env.*
+**/.env.*
 !.env.example
+!**/.env.example
+
+# Uploads (keep folder, ignore uploaded files)
+node-backend/src/uploads/*
+!node-backend/src/uploads/.gitkeep
 
 # IDE
 .vscode/
@@ -40,40 +48,22 @@ Thumbs.db
 # Local databases / generated data
 *.db
 
-# Environment / secrets
-.env
-.env.*
-!.env.example
-
-# Local virtual environment
-.venv/
-venv/
-env/
-
-# Node
-node_modules/
-dist/
-build/
-
-# Python cache
-__pycache__/
-*.py[cod]
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Logs
-*.log
-
-# IDE
-.vscode/
-.idea/
-
-# OS
-.DS_Store
-Thumbs.db
-
 # Archives / unnecessary backups
 *.zip
+
+node-backend/src/uploads/
+
+HANDOFF.md
+PROJECT_PLAN.md
+IMPROVEMENTS.md
+MULTI_TENANCY_AND_AUTH_FIXES.md
+ai-service/tests/
+node-backend/tests/
+
+ai-service/eval/
+
+ai-service/pdf/
+
+ai-service/tests/
+
+node-backend/tests/

@@ -1,3 +1,4 @@
+import { AppError } from "../utils/AppError.js";
 import {
     createChat,
     getEmployeeChats,
@@ -5,41 +6,34 @@ import {
     sendMessage,
 } from "../services/chat.service.js";
 
-
 // Create a new chat
-export const createChatController = async (req, res) => {
+export const createChatController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
 
-        if (!employeeId) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
         }
 
         const { title, documentId } = req.body || {};
 
-        // Title is optional
         const chatTitle =
             typeof title === "string" && title.trim()
                 ? title.trim()
                 : "New Chat";
 
-        // documentId is optional
         if (
             documentId !== undefined &&
             documentId !== null &&
             typeof documentId !== "string"
         ) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid document ID",
-            });
+            throw new AppError("Invalid document ID", 400);
         }
 
         const chat = await createChat(
             employeeId,
+            companyId,
             chatTitle,
             documentId || null
         );
@@ -49,186 +43,102 @@ export const createChatController = async (req, res) => {
             message: "Chat created successfully",
             chat,
         });
-
     } catch (error) {
-        console.error("Error createChatController:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "Failed to create chat",
-        });
+        next(error);
     }
 };
 
-
 // Get all chats of the logged-in employee
-export const getEmployeeChatsController = async (req, res) => {
+export const getEmployeeChatsController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
 
-        if (!employeeId) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
         }
 
-        const chats = await getEmployeeChats(employeeId);
+        const result = await getEmployeeChats(employeeId, companyId, {
+            limit: req.query.limit,
+            before: req.query.before,
+        });
 
         return res.status(200).json({
             success: true,
-            chats,
+            chats: result.chats,
+            pagination: result.pagination,
         });
-
     } catch (error) {
-        console.error("Error getEmployeeChatsController:", error);
-
-        return res.status(500).json({
-            success: false,
-            message: "Failed to fetch chats",
-        });
+        next(error);
     }
 };
 
-
-// Get one chat with all its messages
-export const getChatWithMessagesController = async (req, res) => {
+// Get one chat with paginated messages
+export const getChatWithMessagesController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
         const { chatId } = req.params;
 
-        if (!employeeId) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
         }
 
         if (!chatId) {
-            return res.status(400).json({
-                success: false,
-                message: "Chat ID is required",
-            });
+            throw new AppError("Chat ID is required", 400);
         }
 
-        const result = await getChatWithMessages(
-            chatId,
-            employeeId
-        );
+        const result = await getChatWithMessages(chatId, employeeId, companyId, {
+            limit: req.query.limit,
+            before: req.query.before,
+        });
 
         return res.status(200).json({
             success: true,
             chat: result.chat,
             messages: result.messages,
+            pagination: result.pagination,
         });
-
     } catch (error) {
-        console.error("Error getChatWithMessagesController:", error);
-
-        if (error.message === "Chat not found") {
-            return res.status(404).json({
-                success: false,
-                message: "Chat not found",
-            });
-        }
-
-
-        if (error.message === "Invalid chat ID") {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid chat ID",
-            });
-        }
-
-        return res.status(500).json({
-            success: false,
-            message: "Failed to fetch chat",
-        });
+        next(error);
     }
 };
 
-// Send a message in a chat
-export const sendMessageController = async (req, res) => {
+// Send a message in a chat 
+export const sendMessageController = async (req, res, next) => {
     try {
         const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
         const { chatId } = req.params;
         const { content } = req.body || {};
 
-        if (!employeeId) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
         }
 
         if (!chatId) {
-            return res.status(400).json({
-                success: false,
-                message: "Chat ID is required",
-            });
+            throw new AppError("Chat ID is required", 400);
         }
 
         if (typeof content !== "string") {
-            return res.status(400).json({
-                success: false,
-                message: "Message must be a string",
-            });
+            throw new AppError("Message must be a string", 400);
         }
 
         if (!content.trim()) {
-            return res.status(400).json({
-                success: false,
-                message: "Message cannot be empty",
-            });
+            throw new AppError("Message cannot be empty", 400);
         }
 
-        const result = await sendMessage(
-            chatId,
-            employeeId,
-            content
-        );
+        const result = await sendMessage(chatId, employeeId, companyId, content);
 
         return res.status(200).json({
             success: true,
-            message: "Message sent successfully",
+            message: result.assistantMessage?.status === "failed"
+                ? "Assistant response failed"
+                : "Message sent successfully",
             userMessage: result.userMessage,
             assistantMessage: result.assistantMessage,
         });
-
     } catch (error) {
-        console.error("Error sendMessageController:", error);
-
-        if (error.message === "Chat not found") {
-            return res.status(404).json({
-                success: false,
-                message: "Chat not found",
-            });
-        }
-
-        if (error.message === "Invalid chat ID") {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid chat ID",
-            });
-        }
-
-        if (error.message === "Message must be a string") {
-            return res.status(400).json({
-                success: false,
-                message: "Message must be a string",
-            });
-        }
-
-        if (error.message === "Message cannot be empty") {
-            return res.status(400).json({
-                success: false,
-                message: "Message cannot be empty",
-            });
-        }
-
-        return res.status(500).json({
-            success: false,
-            message: "Failed to send message",
-        });
+        next(error);
     }
 };

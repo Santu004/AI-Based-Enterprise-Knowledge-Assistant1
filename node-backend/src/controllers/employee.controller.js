@@ -1,68 +1,38 @@
+import { AppError } from "../utils/AppError.js";
 import { uploadExcelToCloudinary, deleteExcelFromCloudinary } from "../services/cloudinary.service.js";
 import { createEmployee, createEmployeesFromExcel } from "../services/employee.service.js";
 
-
 // Create a single employee
-export const createEmployeeController = async (
-    req,
-    res,
-    next
-) => {
+export const createEmployeeController = async (req, res, next) => {
     try {
-
-        const result = await createEmployee(
-            req.body
-        );
+        const result = await createEmployee(req.body, req.user.companyId);
 
         res.status(201).json(result);
-
     } catch (error) {
-
-        console.error(
-            "CREATE EMPLOYEE ERROR:"
-        );
-
-        console.error(error);
-
         next(error);
     }
 };
 
-
 export const importEmployees = async (req, res, next) => {
     try {
         if (!req.file) {
-            throw new Error("Excel file is required");
+            throw new AppError("Excel file is required", 400);
         }
 
         // 1. Upload Excel
-        const cloudinaryFile =
-            await uploadExcelToCloudinary(
-                req.file.buffer
-            );
+        const cloudinaryFile = await uploadExcelToCloudinary(req.file.buffer);
 
         // 2. Process Excel
-        const result =
-            await createEmployeesFromExcel(
-                cloudinaryFile.url
-            );
+        const result = await createEmployeesFromExcel(cloudinaryFile.url, req.user.companyId);
 
         // 3. Delete Excel after successful processing
-        await deleteExcelFromCloudinary(
-            cloudinaryFile.publicId
-        );
+        await deleteExcelFromCloudinary(cloudinaryFile.publicId);
 
         res.status(201).json({
             message: "Employees imported successfully",
             result,
         });
-
     } catch (error) {
-        console.error(
-            "IMPORT EMPLOYEES ERROR:"
-        );
-        console.error(error);
-
         next(error);
     }
 };

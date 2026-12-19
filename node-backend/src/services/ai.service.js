@@ -1,32 +1,88 @@
 import axios from "axios";
+import { envConfig } from "../config/envConfig.js";
+import { AppError } from "../utils/AppError.js";
 
+const getAIServiceBaseUrl = () => envConfig.AI_SERVICE_URL.replace(/\/+$/, "");
 
-const AI_SERVICE_URL = "http://127.0.0.1:8000";
+const buildRequestConfig = (timeout) => ({
+    headers: {
+        "X-Internal-Key": envConfig.INTERNAL_API_KEY ?? "",
+    },
+    timeout,
+});
 
+const resolveCompanyId = (company_id, companyId, contextLabel) => {
+    const resolved = company_id ?? companyId;
+    if (resolved === undefined || resolved === null || !String(resolved).trim()) {
+        throw new AppError(`company_id is required for AI ${contextLabel}`, 400);
+    }
+    return String(resolved).trim();
+};
 
 export const queryAI = async ({
     question,
+    company_id,
+    companyId,
     documentId = null,
     chatHistory = [],
 }) => {
-
-    console.log("\n========== AI REQUEST ==========");
-    console.log("Question:", question);
-    console.log("Document ID:", documentId);
-    console.log("Chat history count:", chatHistory.length);
-    console.log("Chat history:", chatHistory);
-    console.log("================================\n");
+    const resolvedCompanyId = resolveCompanyId(company_id, companyId, "query");
 
     const response = await axios.post(
-        `${AI_SERVICE_URL}/query`,
+        `${getAIServiceBaseUrl()}/query`,
         {
             question,
+            company_id: resolvedCompanyId,
             document_id: documentId,
             chat_history: chatHistory,
         },
-        {
-            timeout: 120000,
-        }
+        buildRequestConfig(120000)
+    );
+
+    return response.data;
+};
+
+export const ingestDocument = async ({
+    document_id,
+    documentId,
+    company_id,
+    companyId,
+    filename,
+    file_url,
+    fileUrl,
+    callback_url = null,
+    callbackUrl = null,
+}) => {
+    const resolvedCompanyId = resolveCompanyId(company_id, companyId, "ingestion");
+
+    const payload = {
+        document_id: document_id ?? documentId,
+        company_id: resolvedCompanyId,
+        filename,
+        file_url: file_url ?? fileUrl,
+    };
+
+    const resolvedCallbackUrl = callback_url ?? callbackUrl;
+    if (resolvedCallbackUrl) {
+        payload.callback_url = resolvedCallbackUrl;
+    }
+
+    const response = await axios.post(
+        `${getAIServiceBaseUrl()}/ingest`,
+        payload,
+        buildRequestConfig(600000) // 10 minutes
+    );
+
+    return {
+        status: response.status,
+        data: response.data,
+    };
+};
+
+export const deleteDocumentVectors = async (documentId) => {
+    const response = await axios.delete(
+        `${getAIServiceBaseUrl()}/documents/${documentId}`,
+        buildRequestConfig(60000)
     );
 
     return response.data;

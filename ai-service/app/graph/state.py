@@ -8,10 +8,13 @@ class RAGState(TypedDict):
     
     chat_history: list[dict] # Recent conversation used for query rewriting
     
+    company_id: str # Required tenant scope for Pinecone retrieval filtering
+    
     document_id: str | None # Search only this document when provided
     
     documents: list[Document] # Documents retrieved from Pinecone
     
+    has_retrieved: bool # Whether at least one retrieval pass has executed
     is_relevant: bool # Whether the documents are relevant to the question
     rewrite_attempts: int 
     retrieval_scores: list[float]

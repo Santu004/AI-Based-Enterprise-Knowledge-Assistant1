@@ -1,6 +1,12 @@
 import mongoose, { Schema } from "mongoose";
 
 const chatSchema = new Schema({
+    companyId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "company",
+        required: true,
+        index: true,
+    },
     employeeId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "empUser",

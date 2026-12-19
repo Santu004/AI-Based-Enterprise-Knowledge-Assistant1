@@ -6,8 +6,39 @@ from dotenv import load_dotenv
 load_dotenv() 
 
 
-DEFAULT_TOP_K = int(
-    os.getenv("RAG_TOP_K", "5")
+RETRIEVAL_TOP_K = int(
+    os.getenv("RAG_RETRIEVAL_TOP_K", "40")
+)
+
+DEFAULT_TOP_K = RETRIEVAL_TOP_K
+
+RERANKER_MODEL_NAME = os.getenv(
+    "RAG_RERANKER_MODEL",
+    "cross-encoder/ms-marco-MiniLM-L-6-v2",
+)
+
+RERANK_TOP_N = int(
+    os.getenv("RAG_RERANK_TOP_N", "5")
+)
+
+RERANK_MIN_SCORE = float(
+    os.getenv("RAG_RERANK_MIN_SCORE", "-0.5")
+)
+
+RERANK_CONTEXT_MIN_SCORE = float(
+    os.getenv("RAG_RERANK_CONTEXT_MIN_SCORE", "-3.5")
+)
+
+RERANK_CANDIDATE_VECTOR_K = int(
+    os.getenv("RAG_RERANK_CANDIDATE_VECTOR_K", "16")
+)
+
+RERANK_CANDIDATE_LEX_K = int(
+    os.getenv("RAG_RERANK_CANDIDATE_LEX_K", "10")
+)
+
+RERANK_LEXICAL_WEIGHT = float(
+    os.getenv("RAG_RERANK_LEXICAL_WEIGHT", "6.0")
 )
 
 MIN_RELEVANCE_SCORE = float(
@@ -28,4 +59,13 @@ MAX_HISTORY_MESSAGES = int(
 
 MAX_MESSAGE_LENGTH = int(
     os.getenv("RAG_MAX_MESSAGE_LENGTH", "500")
+)
+
+MAX_VISION_IMAGES_PER_DOC = int(
+    os.getenv("MAX_VISION_IMAGES_PER_DOC", "15")
+)
+
+GEMINI_VISION_MODEL = os.getenv(
+    "GEMINI_VISION_MODEL",
+    "gemini-3.5-flash-lite",
 )
