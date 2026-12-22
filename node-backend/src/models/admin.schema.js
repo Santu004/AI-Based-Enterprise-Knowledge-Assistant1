@@ -10,8 +10,8 @@ const adminSchema = new Schema({
     name: {
         type: String,
         required: true,
-        minLength: 3,
-        maxLength: 20,
+        minLength: 2,
+        maxLength: 100,
         trim: true,
     },
     email: {
@@ -41,6 +41,11 @@ const adminSchema = new Schema({
     isActive: {
         type: Boolean,
         default: true,
+    },
+    sessionVersion: {
+        type: Number,
+        default: 0,
+        min: 0,
     },
 }, { timestamps: true });
 

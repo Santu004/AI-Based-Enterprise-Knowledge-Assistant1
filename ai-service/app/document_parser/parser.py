@@ -98,9 +98,17 @@ async def parse_pdf(file_path: str | Path) -> list[Document]:
                         caption=caption or heading,
                         image_text=ocr_text,
                     )
-                    logger.debug("VLM description (page %s): %s", metadata["page"], content)
+                    logger.debug(
+                        "VLM description generated | page=%s content_len=%d",
+                        metadata["page"],
+                        len(content or ""),
+                    )
                 except Exception as exc:
-                    logger.warning("Failed to describe image on page %s: %s", metadata["page"], exc)
+                    logger.warning(
+                        "Failed to describe image on page %s: %s",
+                        metadata["page"],
+                        type(exc).__name__,
+                    )
                     content = ocr_text
 
             content = (content or "").strip()

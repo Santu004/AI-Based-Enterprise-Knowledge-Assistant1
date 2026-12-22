@@ -12,9 +12,18 @@ const docSchema = new Schema({
         required: true,
         trim: true,
     },
+    normalizedFilename: {
+        type: String,
+        default: null,
+    },
+    fileHash: {
+        type: String,
+        default: null,
+    },
     fileUrl: {
         type: String,
-        required: true,
+        required: false,
+        default: null,
     },
     publicId: {
         type: String,
@@ -47,6 +56,28 @@ const docSchema = new Schema({
         required: true,
     },
 }, { timestamps: true });
+
+docSchema.index(
+    { companyId: 1, normalizedFilename: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            normalizedFilename: { $type: "string" },
+            status: { $in: ["processing", "completed"] },
+        },
+    }
+);
+
+docSchema.index(
+    { companyId: 1, fileHash: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            fileHash: { $type: "string" },
+            status: { $in: ["processing", "completed"] },
+        },
+    }
+);
 
 const Document = mongoose.model("document", docSchema);
 

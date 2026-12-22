@@ -3,6 +3,7 @@ from functools import lru_cache
 
 from langchain_core.documents import Document
 from langchain_pinecone import PineconeVectorStore
+from pinecone.exceptions import NotFoundException
 
 from app.config.pinecone import (
     PINECONE_API_KEY,
@@ -11,6 +12,25 @@ from app.config.pinecone import (
 from app.core.logger import logger
 from app.core.resilience import retry_async
 from app.rag.embeddings import get_embeddings
+
+NO_USABLE_CONTENT_CODE = "NO_USABLE_CONTENT"
+
+
+class NoUsableContentError(ValueError):
+    """Raised when ingestion yields zero non-blank chunks."""
+
+    def __init__(self, message: str = NO_USABLE_CONTENT_CODE) -> None:
+        super().__init__(message)
+        self.code = NO_USABLE_CONTENT_CODE
+
+
+def filter_non_blank_chunks(chunks: list[Document] | None) -> list[Document]:
+    """Return only chunks whose page_content contains non-whitespace text."""
+    return [
+        chunk
+        for chunk in (chunks or [])
+        if isinstance(getattr(chunk, "page_content", None), str) and chunk.page_content.strip()
+    ]
 
 
 @lru_cache(maxsize=1)
@@ -27,21 +47,41 @@ def get_vector_store() -> PineconeVectorStore:
     )
 
 
-async def delete_document_vectors(document_id: str) -> None:
+def _is_namespace_not_found(exc: Exception) -> bool:
+    """Return True only for a real Pinecone 'namespace not found' error, never generic 404s."""
+    if not isinstance(exc, NotFoundException):
+        return False
+    details = " ".join(
+        str(part or "")
+        for part in (
+            getattr(exc, "reason", None),
+            getattr(exc, "body", None),
+            str(exc),
+        )
+    ).lower()
+    return "namespace" in details and "not found" in details
+
+
+async def delete_document_vectors(document_id: str, company_id: str) -> None:
     """
-    Delete all Pinecone vectors associated with a document_id.
+    Delete all Pinecone vectors associated with (document_id, company_id).
     """
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     vector_store = await asyncio.to_thread(get_vector_store)
 
     try:
         await retry_async(
-            lambda: vector_store.adelete(filter={"document_id": document_id}),
+            lambda: vector_store.adelete(
+                filter={"document_id": document_id, "company_id": normalized_company_id}
+            ),
             operation=f"delete vectors for {document_id}",
         )
     except Exception as exc:
-        message = str(exc).lower()
-        if "namespace not found" in message or "404" in message:
-            logger.debug("No existing vectors found to delete for document_id=%s", document_id)
+        if _is_namespace_not_found(exc):
+            logger.debug("No existing namespace found to delete for document_id=%s", document_id)
             return
         raise
 
@@ -60,14 +100,18 @@ async def add_documents(
     if not normalized_company_id:
         raise ValueError("company_id is required")
 
-    await delete_document_vectors(document_id)
+    usable_chunks = filter_non_blank_chunks(chunks)
+    if not usable_chunks:
+        logger.warning(
+            "Skipping vector delete/upsert: no usable non-blank chunks | document_id=%s",
+            document_id,
+        )
+        raise NoUsableContentError(NO_USABLE_CONTENT_CODE)
 
-    if not chunks:
-        logger.warning("No chunks to add for document_id=%s filename=%s", document_id, filename)
-        return []
+    await delete_document_vectors(document_id, normalized_company_id)
 
     ids: list[str] = []
-    for index, chunk in enumerate(chunks):
+    for index, chunk in enumerate(usable_chunks):
         chunk.metadata["company_id"] = normalized_company_id
         chunk.metadata["document_id"] = document_id
         chunk.metadata["filename"] = filename
@@ -77,7 +121,7 @@ async def add_documents(
     vector_store = await asyncio.to_thread(get_vector_store)
 
     await retry_async(
-        lambda: vector_store.aadd_documents(documents=chunks, ids=ids),
+        lambda: vector_store.aadd_documents(documents=usable_chunks, ids=ids),
         operation=f"upsert {len(ids)} chunks for {document_id}",
     )
 

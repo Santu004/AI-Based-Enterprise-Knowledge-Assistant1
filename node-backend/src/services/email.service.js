@@ -64,20 +64,24 @@ export const sendEmployeeCredentialsToMail = async ({
     name,
     temporaryPassword,
 }) => {
+    const safeName = escapeHtml(name);
+    const safeEmail = escapeHtml(email);
+    const safeTempPassword = escapeHtml(temporaryPassword);
+
     await transporter.sendMail({
         from: `"Enterprise Assistant" <${envConfig.SMTP_USER}>`,
         to: email,
         subject: "Your Employee Account Credentials",
         html: `
-            <h2>Welcome, ${name}!</h2>
+            <h2>Welcome, ${safeName}!</h2>
 
             <p>Your employee account has been created.</p>
 
-            <p><strong>Login Email:</strong> ${email}</p>
+            <p><strong>Login Email:</strong> ${safeEmail}</p>
 
             <p>
                 <strong>Temporary Password:</strong>
-                ${temporaryPassword}
+                ${safeTempPassword}
             </p>
 
             <p>

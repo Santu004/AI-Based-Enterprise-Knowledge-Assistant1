@@ -42,13 +42,14 @@ async def retrieve_documents(
         logger.debug("Retrieved %d chunks for query", len(results))
         for i, (document, score) in enumerate(results, start=1):
             logger.debug(
-                "Result %d | score=%.4f page=%s element=%s chunk_type=%s content=%s",
+                "Result %d | score=%.4f document_id=%s page=%s element=%s chunk_type=%s content_len=%d",
                 i,
                 score,
+                document.metadata.get("document_id"),
                 document.metadata.get("page"),
                 document.metadata.get("element_type"),
                 document.metadata.get("chunk_type"),
-                document.page_content[:1000],
+                len(document.page_content or ""),
             )
 
     return results

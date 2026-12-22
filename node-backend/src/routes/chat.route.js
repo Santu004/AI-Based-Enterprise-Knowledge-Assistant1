@@ -5,10 +5,20 @@ import {
     getEmployeeChatsController,
     getChatWithMessagesController,
     sendMessageController,
+    updateChatTitleController,
+    deleteChatController,
 } from "../controllers/chat.controller.js";
 
 import { authenticateUser } from "../middleware/auth.middleware.js";
 import { chatRateLimiter } from "../middleware/rateLimit.middleware.js";
+import { validate } from "../middleware/validate.middleware.js";
+import {
+    chatIdParamsSchema,
+    createChatSchema,
+    sendMessageSchema,
+    renameChatSchema,
+    chatPaginationQuerySchema,
+} from "../validators/chat.validator.js";
 
 
 const router = express.Router();
@@ -18,6 +28,7 @@ const router = express.Router();
 router.post(
     "/",
     authenticateUser,
+    validate({ body: createChatSchema }),
     createChatController
 );
 
@@ -26,6 +37,7 @@ router.post(
 router.get(
     "/",
     authenticateUser,
+    validate({ query: chatPaginationQuerySchema }),
     getEmployeeChatsController
 );
 
@@ -34,13 +46,31 @@ router.post(
     "/:chatId/message",
     authenticateUser,
     chatRateLimiter,
+    validate({ params: chatIdParamsSchema, body: sendMessageSchema }),
     sendMessageController
+);
+
+// Rename a chat
+router.patch(
+    "/:chatId",
+    authenticateUser,
+    validate({ params: chatIdParamsSchema, body: renameChatSchema }),
+    updateChatTitleController
+);
+
+// Delete a chat and its messages
+router.delete(
+    "/:chatId",
+    authenticateUser,
+    validate({ params: chatIdParamsSchema }),
+    deleteChatController
 );
 
 // Get one chat with all messages
 router.get(
     "/:chatId",
     authenticateUser,
+    validate({ params: chatIdParamsSchema, query: chatPaginationQuerySchema }),
     getChatWithMessagesController
 );
 
