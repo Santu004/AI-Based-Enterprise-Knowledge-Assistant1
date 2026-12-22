@@ -22,21 +22,40 @@ const pdfDiskStorage = multer.diskStorage({
     },
 });
 
+export const MAX_EXCEL_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MiB limit
+const XLSX_ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
 const excelFileFilter = (req, file, cb) => {
-    const allowedExtensions = [".xlsx", ".xls"];
     const extension = path.extname(file.originalname || "").toLowerCase();
 
-    if (allowedExtensions.includes(extension)) {
+    if (extension === ".xlsx") {
         cb(null, true);
     } else {
-        cb(new AppError("Only Excel files are allowed", 400));
+        cb(new AppError("Only .xlsx files are allowed", 400));
     }
 };
 
 export const uploadExcel = multer({
     storage: memoryStorage,
     fileFilter: excelFileFilter,
+    limits: {
+        fileSize: MAX_EXCEL_UPLOAD_BYTES,
+        files: 1,
+    },
 }).single("file");
+
+export const validateXlsxMagicBytes = (file) => {
+    if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+        throw new AppError("Excel file is empty", 400);
+    }
+
+    if (
+        file.buffer.length < XLSX_ZIP_MAGIC.length ||
+        !file.buffer.subarray(0, XLSX_ZIP_MAGIC.length).equals(XLSX_ZIP_MAGIC)
+    ) {
+        throw new AppError("Invalid .xlsx file", 400);
+    }
+};
 
 const pdfFileFilter = (req, file, cb) => {
     const extension = path.extname(file.originalname || "").toLowerCase();

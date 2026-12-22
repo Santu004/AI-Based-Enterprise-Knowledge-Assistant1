@@ -3,6 +3,14 @@ import { AppError } from "../utils/AppError.js";
 
 const getClientIp = (req) => req.ip || req.socket?.remoteAddress || "unknown";
 
+const INCR_WITH_EXPIRE_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return count
+`;
+
 export const createRateLimiter = ({
     windowSeconds,
     maxRequests,
@@ -29,10 +37,12 @@ export const createRateLimiter = ({
 
         let count;
         try {
-            count = await redisClient.incr(key);
-            if (count === 1) {
-                await redisClient.expire(key, windowSeconds);
-            }
+            count = Number(
+                await redisClient.eval(INCR_WITH_EXPIRE_SCRIPT, {
+                    keys: [key],
+                    arguments: [String(windowSeconds)],
+                })
+            );
         } catch (error) {
             if (failClosed) {
                 console.error(`Rate limiter (${keyPrefix}) failed closed:`, error.message);

@@ -1,13 +1,100 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 
+import { redisClient } from "../config/redisDB.js";
 import Chat from "../models/chat.schema.js";
 import Message from "../models/messages.schema.js";
-import Document from "../models/document.schema.js";
 import { AppError } from "../utils/AppError.js";
 import { queryAI } from "./ai.service.js";
+import { assertDocumentReadable } from "./document.service.js";
 
 const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
+const MAX_HISTORY_MESSAGES = 6;
+const HISTORY_FETCH_LIMIT = 20;
+
+export const CHAT_LOCK_TTL_SECONDS = 90;
+
+const RELEASE_CHAT_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
+const acquireChatLock = async (chatId, requestId = null) => {
+    const lockKey = `chat-lock:${chatId}`;
+    const ownerToken = crypto.randomUUID();
+
+    if (!redisClient.isReady) {
+        console.error("Chat lock unavailable (Redis not ready):", {
+            chatId: String(chatId),
+            requestId,
+        });
+        throw new AppError("Chat service temporarily unavailable. Please try again.", 503);
+    }
+
+    let acquired;
+    try {
+        acquired = await redisClient.set(lockKey, ownerToken, {
+            NX: true,
+            EX: CHAT_LOCK_TTL_SECONDS,
+        });
+    } catch (error) {
+        console.error("Failed to acquire chat lock:", {
+            chatId: String(chatId),
+            requestId,
+            errorType: error?.name || "Error",
+        });
+        throw new AppError("Chat service temporarily unavailable. Please try again.", 503);
+    }
+
+    if (!acquired) {
+        throw new AppError("A reply is already being generated", 409);
+    }
+
+    return { lockKey, ownerToken };
+};
+
+const releaseChatLock = async (lock, requestId = null) => {
+    if (!lock) {
+        return;
+    }
+
+    try {
+        await redisClient.eval(RELEASE_CHAT_LOCK_SCRIPT, {
+            keys: [lock.lockKey],
+            arguments: [lock.ownerToken],
+        });
+    } catch (error) {
+        console.error("Failed to release chat lock:", {
+            chatId: lock.lockKey,
+            requestId,
+            errorType: error?.name || "Error",
+        });
+    }
+};
+
+const updateChatMetadataSafely = async ({
+    chatId,
+    employeeId,
+    companyId,
+    update,
+    requestId = null,
+}) => {
+    try {
+        await Chat.findOneAndUpdate(
+            { _id: chatId, employeeId, companyId },
+            update
+        );
+    } catch (error) {
+        console.error("Chat metadata update failed:", {
+            chatId: String(chatId),
+            requestId,
+            errorType: error?.name || "Error",
+        });
+    }
+};
 
 const parseLimit = (rawLimit) => {
     if (rawLimit === undefined || rawLimit === null || rawLimit === "") {
@@ -92,13 +179,7 @@ export const createChat = async (
             throw new AppError("Invalid document ID", 400);
         }
 
-        const document = await Document.findOne({ _id: documentId, companyId });
-        if (!document) {
-            throw new AppError("Document not found", 404);
-        }
-        if (document.status !== "completed") {
-            throw new AppError("Document is not ready for chat", 400);
-        }
+        await assertDocumentReadable({ documentId, companyId });
     }
 
     const chat = await Chat.create({
@@ -189,6 +270,77 @@ export const getChatById = async (chatId, employeeId, companyId) => {
     return chat;
 };
 
+// Rename a chat belonging to the user and company
+export const updateChatTitle = async (chatId, employeeId, companyId, title) => {
+    if (!chatId || !mongoose.Types.ObjectId.isValid(chatId)) {
+        throw new AppError("Chat not found", 404);
+    }
+
+    if (!employeeId || !mongoose.isValidObjectId(employeeId)) {
+        throw new AppError("Invalid employee ID", 400);
+    }
+
+    assertValidCompanyId(companyId);
+
+    if (typeof title !== "string") {
+        throw new AppError("Chat title must be between 1 and 120 characters", 400);
+    }
+
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || trimmedTitle.length > 120) {
+        throw new AppError("Chat title must be between 1 and 120 characters", 400);
+    }
+
+    const updatedChat = await Chat.findOneAndUpdate(
+        {
+            _id: chatId,
+            employeeId,
+            companyId,
+        },
+        {
+            title: trimmedTitle,
+            $currentDate: { updatedAt: true },
+        },
+        { new: true }
+    ).lean();
+
+    if (!updatedChat) {
+        throw new AppError("Chat not found", 404);
+    }
+
+    return updatedChat;
+};
+
+// Delete a chat belonging to the user and company along with its messages
+export const deleteChat = async (chatId, employeeId, companyId) => {
+    if (!chatId || !mongoose.Types.ObjectId.isValid(chatId)) {
+        throw new AppError("Chat not found", 404);
+    }
+
+    if (!employeeId || !mongoose.isValidObjectId(employeeId)) {
+        throw new AppError("Invalid employee ID", 400);
+    }
+
+    assertValidCompanyId(companyId);
+
+    const deletedChat = await Chat.findOneAndDelete({
+        _id: chatId,
+        employeeId,
+        companyId,
+    }).lean();
+
+    if (!deletedChat) {
+        throw new AppError("Chat not found", 404);
+    }
+
+    await Message.deleteMany({ chatId });
+
+    return {
+        message: "Chat deleted successfully",
+        chatId: deletedChat._id,
+    };
+};
+
 // Get a chat along with cursor-paginated messages (newest page returned oldest -> newest)
 export const getChatWithMessages = async (
     chatId,
@@ -233,7 +385,7 @@ export const getChatWithMessages = async (
     };
 };
 
-// Get the previous 5 non-failed messages for AI context
+// Get recent completed (user + assistant ok) message pairs for AI context
 export const getPreviousMessages = async (chatId) => {
     if (!chatId) {
         throw new AppError("Chat ID is required", 400);
@@ -243,22 +395,37 @@ export const getPreviousMessages = async (chatId) => {
         throw new AppError("Invalid chat ID", 400);
     }
 
-    const messages = await Message.find({
-        chatId,
-        status: { $ne: "failed" },
-    })
-        .sort({ createdAt: -1 })
-        .limit(5)
+    const recentMessages = await Message.find({ chatId })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(HISTORY_FETCH_LIMIT)
         .lean();
 
-    return messages.reverse();
+    const chronological = recentMessages.reverse();
+    const completed = [];
+    let pendingUser = null;
+
+    for (const msg of chronological) {
+        if (msg.role === "user") {
+            // Any earlier user message without a successful assistant reply is dropped
+            pendingUser = msg.status === "failed" ? null : msg;
+        } else if (msg.role === "assistant") {
+            if (msg.status !== "failed" && pendingUser) {
+                completed.push(pendingUser, msg);
+            }
+            pendingUser = null;
+        }
+    }
+
+    return completed.slice(-MAX_HISTORY_MESSAGES);
 };
 
 export const sendMessage = async (
     chatId,
     employeeId,
     companyId,
-    content
+    content,
+    documentId = null,
+    requestId = null
 ) => {
     // 1. Verify chat exists and belongs to employee and company
     const chat = await getChatById(chatId, employeeId, companyId);
@@ -274,97 +441,127 @@ export const sendMessage = async (
         throw new AppError("Message cannot be empty", 400);
     }
 
-    // 3. Get previous messages BEFORE saving the current user message
-    const previousMessages = await getPreviousMessages(chatId);
-    const anyExistingMessage = previousMessages.length > 0
-        ? true
-        : Boolean(await Message.exists({ chatId }));
+    // 2b. Validate per-message override documentId OR chat's pinned documentId before saving/querying
+    let targetDocumentId = null;
+    const hasMessageDocumentId =
+        documentId !== undefined &&
+        documentId !== null &&
+        !(typeof documentId === "string" && !documentId.trim());
 
-    // 4. Convert MongoDB messages into the format expected by the Python AI service
-    const chatHistory = previousMessages.map((message) => ({
-        role: message.role,
-        content: message.content,
-    }));
-
-    // 5. Save current user message
-    const userMessage = await Message.create({
-        chatId,
-        role: "user",
-        content: messageContent,
-        status: "ok",
-    });
-
-    // 6. Auto-title chat on first message if title is still default/empty
-    const isDefaultTitle = !chat.title || chat.title.trim() === "" || chat.title.trim() === "New Chat";
-    if (!anyExistingMessage && isDefaultTitle) {
-        await Chat.findOneAndUpdate(
-            { _id: chatId, employeeId, companyId },
-            {
-                title: buildAutoTitle(messageContent),
-                $currentDate: { updatedAt: true },
-            }
-        );
+    if (hasMessageDocumentId) {
+        const readableDoc = await assertDocumentReadable({
+            documentId,
+            companyId,
+        });
+        targetDocumentId = readableDoc._id;
+    } else if (chat.documentId) {
+        const readableDoc = await assertDocumentReadable({
+            documentId: chat.documentId,
+            companyId,
+        });
+        targetDocumentId = readableDoc._id;
     }
 
+    // 2c. Acquire per-chat in-flight lock (90s TTL) before reading history, saving message, or querying AI
+    const chatLock = await acquireChatLock(chatId, requestId);
+
     try {
-        // 7. Ask the AI service (strictly scoped by companyId from JWT)
-        const aiResponse = await queryAI({
-            question: messageContent,
-            companyId: String(companyId),
-            documentId: chat.documentId || null,
-            chatHistory,
-        });
+        // 3. Get previous completed turns BEFORE saving the current user message
+        const previousMessages = await getPreviousMessages(chatId);
+        const anyExistingMessage = previousMessages.length > 0
+            ? true
+            : Boolean(await Message.exists({ chatId }));
 
-        // 8. Validate AI response
-        if (
-            !aiResponse ||
-            typeof aiResponse.answer !== "string" ||
-            !aiResponse.answer.trim()
-        ) {
-            throw new Error("AI service returned an invalid response");
-        }
+        // 4. Convert MongoDB messages into the format expected by the Python AI service
+        const chatHistory = previousMessages.map((message) => ({
+            role: message.role,
+            content: message.content,
+        }));
 
-        // 9. Save assistant message
-        const assistantMessage = await Message.create({
+        // 5. Save current user message
+        const userMessage = await Message.create({
             chatId,
-            role: "assistant",
-            content: aiResponse.answer,
-            sources: Array.isArray(aiResponse.sources) ? aiResponse.sources : [],
+            role: "user",
+            content: messageContent,
             status: "ok",
         });
 
-        await Chat.findOneAndUpdate(
-            { _id: chatId, employeeId, companyId },
-            {
-                $currentDate: { updatedAt: true },
+        // 6. Auto-title chat on first message if title is still default/empty
+        const isDefaultTitle = !chat.title || chat.title.trim() === "" || chat.title.trim() === "New Chat";
+        if (!anyExistingMessage && isDefaultTitle) {
+            await updateChatMetadataSafely({
+                chatId,
+                employeeId,
+                companyId,
+                update: {
+                    title: buildAutoTitle(messageContent),
+                    $currentDate: { updatedAt: true },
+                },
+                requestId,
+            });
+        }
+
+        let assistantMessage;
+        try {
+            // 7. Ask the AI service (strictly scoped by companyId from JWT)
+            const aiResponse = await queryAI({
+                question: messageContent,
+                companyId: String(companyId),
+                documentId: targetDocumentId ? String(targetDocumentId) : null,
+                chatHistory,
+                requestId,
+            });
+
+            // 8. Validate AI response
+            if (
+                !aiResponse ||
+                typeof aiResponse.answer !== "string" ||
+                !aiResponse.answer.trim()
+            ) {
+                throw new Error("AI service returned an invalid response");
             }
-        );
 
-        return {
-            userMessage,
-            assistantMessage,
-        };
-    } catch (error) {
-        console.error("AI message processing failed:", error.message);
+            // 9. Save assistant message
+            assistantMessage = await Message.create({
+                chatId,
+                role: "assistant",
+                content: aiResponse.answer,
+                sources: Array.isArray(aiResponse.sources) ? aiResponse.sources : [],
+                status: "ok",
+            });
+        } catch (error) {
+            console.error("AI message processing failed:", {
+                chatId: String(chatId),
+                requestId,
+                errorType: error?.name || "Error",
+                statusCode: error?.statusCode || null,
+            });
 
-        const assistantMessage = await Message.create({
+            assistantMessage = await Message.create({
+                chatId,
+                role: "assistant",
+                content: "Unable to generate a response right now. Please retry.",
+                sources: [],
+                status: "failed",
+            });
+        }
+
+        // 10. Update chat timestamp outside the AI-turn try/catch so metadata errors never emit a second reply
+        await updateChatMetadataSafely({
             chatId,
-            role: "assistant",
-            content: "Unable to generate a response right now. Please retry.",
-            sources: [],
-            status: "failed",
+            employeeId,
+            companyId,
+            update: {
+                $currentDate: { updatedAt: true },
+            },
+            requestId,
         });
 
-        await Chat.findOneAndUpdate(
-            { _id: chatId, employeeId, companyId },
-            {
-                $currentDate: { updatedAt: true },
-            }
-        );
-
         return {
             userMessage,
             assistantMessage,
         };
+    } finally {
+        await releaseChatLock(chatLock, requestId);
     }
 };

@@ -1,14 +1,31 @@
 import nodemailer from "nodemailer";
-import { envConfig } from "./envConfig.js";
+import { envConfig, parseSmtpPort } from "./envConfig.js";
 
-const transporter = nodemailer.createTransport({
-    host: envConfig.SMTP_HOST,
-    port: envConfig.SMTP_PORT,
-    secure: envConfig.SMTP_PORT === 465,
-    auth: {
-        user: envConfig.SMTP_USER,
-        pass: envConfig.SMTP_PASS,
-    },
-});
+export const buildMailTransportOptions = (env = envConfig) => {
+    const port = parseSmtpPort(env.SMTP_PORT);
+    return {
+        host: env.SMTP_HOST,
+        port,
+        secure: port === 465,
+        auth: {
+            user: env.SMTP_USER,
+            pass: env.SMTP_PASS,
+        },
+    };
+};
+
+const initialTransportOptions = Number.isInteger(envConfig.SMTP_PORT)
+    ? buildMailTransportOptions(envConfig)
+    : {
+        host: envConfig.SMTP_HOST,
+        port: undefined,
+        secure: false,
+        auth: {
+            user: envConfig.SMTP_USER,
+            pass: envConfig.SMTP_PASS,
+        },
+    };
+
+const transporter = nodemailer.createTransport(initialTransportOptions);
 
 export default transporter;

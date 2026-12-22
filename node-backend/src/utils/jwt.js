@@ -1,6 +1,9 @@
 import jwt from "jsonwebtoken";
 import { envConfig } from "../config/envConfig.js";
 
+export const isValidSessionVersion = (value) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0;
+
 const normalizeTokenPayload = (payload = {}) => {
     const normalized = { ...payload };
     if (normalized.companyId !== undefined && normalized.companyId !== null) {

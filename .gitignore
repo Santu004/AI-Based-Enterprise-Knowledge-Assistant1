@@ -57,6 +57,11 @@ HANDOFF.md
 PROJECT_PLAN.md
 IMPROVEMENTS.md
 MULTI_TENANCY_AND_AUTH_FIXES.md
+DEPLOYMENT_FIXES_FINAL.md
+
+FRONTEND_HANDOFF.md
+FRONTEND_PLAN.md
+
 ai-service/tests/
 node-backend/tests/
 
@@ -67,3 +72,10 @@ ai-service/pdf/
 ai-service/tests/
 
 node-backend/tests/
+
+FRONTEND_PLAN.md
+FRONTEND_HANDOFF.md
+
+node-backend/regression/
+ai-service/regression/
+frontend/src/__tests__/

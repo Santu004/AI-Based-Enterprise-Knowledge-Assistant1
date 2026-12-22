@@ -18,6 +18,10 @@ import Employee from "../src/models/employee.schema.js";
 import Document from "../src/models/document.schema.js";
 import Chat from "../src/models/chat.schema.js";
 import { ingestDocument } from "../src/services/ai.service.js";
+import {
+    generateSignedPdfUrl,
+    MAX_SIGNED_PDF_TTL_SECONDS,
+} from "../src/services/cloudinary.service.js";
 
 const shouldReingest = process.argv.includes("--reingest");
 
@@ -85,19 +89,29 @@ async function reingestCompletedDocuments() {
             continue;
         }
 
+        if (!doc.publicId) {
+            console.warn(`Skipping document ${doc._id}: missing publicId`);
+            failed += 1;
+            continue;
+        }
+
         try {
+            const signedFileUrl = generateSignedPdfUrl(
+                doc.publicId,
+                MAX_SIGNED_PDF_TTL_SECONDS
+            );
             await ingestDocument({
                 document_id: doc._id.toString(),
                 company_id: doc.companyId.toString(),
                 filename: doc.filename,
-                file_url: doc.fileUrl,
+                file_url: signedFileUrl,
                 callback_url: `${baseInternalUrl}/api/internal/documents/${doc._id}/status`,
             });
             triggered += 1;
             console.log(`Queued re-ingest for document ${doc._id} (${doc.filename})`);
         } catch (error) {
             failed += 1;
-            console.error(`Failed to re-ingest document ${doc._id}: ${error.message}`);
+            console.error(`Failed to re-ingest document ${doc._id}: ${error?.name || "Error"}`);
         }
     }
 
@@ -139,6 +153,10 @@ async function main() {
         console.log("  employee indexes synced:          { companyId: 1, empId: 1 } unique");
 
         if (shouldReingest) {
+            console.warn(
+                "WARNING: --reingest deletes existing vectors before writing new ones. " +
+                "Run this only after the D07 non-empty chunk guard (NO_USABLE_CONTENT) is deployed."
+            );
             const reingestSummary = await reingestCompletedDocuments();
             console.log(
                 `Re-ingest summary: ${reingestSummary.triggered}/${reingestSummary.total} queued, ${reingestSummary.failed} failed`

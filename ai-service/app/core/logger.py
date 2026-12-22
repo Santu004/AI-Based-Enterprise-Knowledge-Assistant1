@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 import logging
 import os
 import sys
@@ -6,6 +7,14 @@ from dotenv import load_dotenv
 
 
 load_dotenv()
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get()
+        return True
 
 
 def _resolve_log_level() -> int:
@@ -25,13 +34,16 @@ def setup_logger() -> logging.Logger:
     if logger.handlers:
         for handler in logger.handlers:
             handler.setLevel(log_level)
+            if not any(isinstance(f, RequestIdFilter) for f in handler.filters):
+                handler.addFilter(RequestIdFilter())
         return logger
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setLevel(log_level)
+    handler.addFilter(RequestIdFilter())
 
     formatter = logging.Formatter(
-        "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+        "%(asctime)s | %(levelname)s | %(name)s | req=%(request_id)s | %(message)s"
     )
     handler.setFormatter(formatter)
 

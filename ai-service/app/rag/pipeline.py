@@ -5,7 +5,13 @@ from app.core.logger import logger
 from app.graph.graph import rag_graph
 from app.rag.chunker import split_documents
 from app.rag.loader import load_document
-from app.rag.vector_store import add_documents, delete_document_vectors
+from app.rag.vector_store import (
+    NO_USABLE_CONTENT_CODE,
+    NoUsableContentError,
+    add_documents,
+    delete_document_vectors,
+    filter_non_blank_chunks,
+)
 from app.service.file_service import delete_pdf_temp_file, download_pdf
 
 
@@ -32,16 +38,21 @@ async def ingest_document(
         # 2. Load PDF
         documents = await load_document(temp_file_path)
 
-        # 3. Split into chunks off the event loop
+        # 3. Split into chunks off the event loop and require usable content before deleting vectors
         chunks = await asyncio.to_thread(split_documents, documents)
+        usable_chunks = filter_non_blank_chunks(chunks)
+        if not usable_chunks:
+            raise NoUsableContentError(NO_USABLE_CONTENT_CODE)
 
         # 4. Embed and store in Pinecone (deletes stale vectors first)
         ids = await add_documents(
-            chunks=chunks,
+            chunks=usable_chunks,
             document_id=document_id,
             filename=filename,
             company_id=normalized_company_id,
         )
+        if not ids:
+            raise NoUsableContentError(NO_USABLE_CONTENT_CODE)
 
         page_numbers = [
             int(doc.metadata["page"])
@@ -66,9 +77,13 @@ async def ingest_document(
             delete_pdf_temp_file(temp_file_path)
 
 
-async def delete_document(document_id: str) -> dict:
+async def delete_document(document_id: str, company_id: str) -> dict:
+    normalized_company_id = company_id.strip() if isinstance(company_id, str) else ""
+    if not normalized_company_id:
+        raise ValueError("company_id is required")
+
     try:
-        await delete_document_vectors(document_id)
+        await delete_document_vectors(document_id, normalized_company_id)
         return {
             "deleted": True,
             "document_id": document_id,

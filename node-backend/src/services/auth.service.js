@@ -11,18 +11,131 @@ import Employee from "../models/employee.schema.js";
 import { redisClient } from "../config/redisDB.js";
 
 import { AppError } from "../utils/AppError.js";
-import generatePassword from "../utils/generatePassword.js";
+import generatePassword, { buildTempPasswordState } from "../utils/generatePassword.js";
 import { comparePassword, hashPassword } from "../utils/hash.js";
-import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from "../utils/jwt.js";
+import { assertValidNewPassword } from "../utils/passwordPolicy.js";
+import {
+    generateAccessToken,
+    generateRefreshToken,
+    isValidSessionVersion,
+    verifyRefreshToken,
+} from "../utils/jwt.js";
 import { sendAdminCredentialsToMail } from "./email.service.js";
 
 const OTP_TTL_SECONDS = 10 * 60;
 const OTP_COOLDOWN_SECONDS = 60;
 const MAX_OTP_ATTEMPTS = 5;
-const TEMP_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const EXPIRED_TEMP_PASSWORD_MESSAGE = "Temporary password has expired. Please contact your administrator to reissue credentials.";
+const EXPIRED_TEMP_PASSWORD_MESSAGE = "Temporary password has expired. Use Forgot password to set a new password.";
+
+const assertTempPasswordNotExpired = (user, now = Date.now()) => {
+    if (!user?.isFirstLogin) {
+        return;
+    }
+    const rawExpiry = user.tempPasswordExpiresAt;
+    if (rawExpiry === null || rawExpiry === undefined || rawExpiry === "") {
+        throw new AppError(EXPIRED_TEMP_PASSWORD_MESSAGE, 403);
+    }
+    const expiryMs = rawExpiry instanceof Date ? rawExpiry.getTime() : new Date(rawExpiry).getTime();
+    if (!Number.isFinite(expiryMs) || expiryMs <= now) {
+        throw new AppError(EXPIRED_TEMP_PASSWORD_MESSAGE, 403);
+    }
+};
 const FORGOT_PASSWORD_GENERIC_MESSAGE = "OTP sent successfully";
 const OTP_LOCKOUT_MESSAGE = "Too many attempts. Request a new OTP.";
+const AUTH_UNAVAILABLE_MESSAGE = "Authentication service temporarily unavailable";
+const INVALID_CREDENTIALS_MESSAGE = "Invalid credentials";
+const INVALID_RESET_CREDENTIALS_MESSAGE = "Invalid email or current password";
+
+const GET_DEL_SCRIPT = `
+local val = redis.call('GET', KEYS[1])
+if val then
+    redis.call('DEL', KEYS[1])
+end
+return val
+`;
+
+const VERIFY_OTP_SCRIPT = `
+local stored = redis.call('GET', KEYS[1])
+if not stored then
+    return 'MISSING'
+end
+local sep = string.find(stored, ':', 1, true)
+if not sep then
+    return 'INVALID_FORMAT'
+end
+local storedChallengeId = string.sub(stored, 1, sep - 1)
+local storedHash = string.sub(stored, sep + 1)
+local suppliedHash = ARGV[1]
+local maxAttempts = tonumber(ARGV[2])
+local ttlSeconds = tonumber(ARGV[3])
+local expectedChallengeId = ARGV[4]
+
+if expectedChallengeId and expectedChallengeId ~= '' and storedChallengeId ~= expectedChallengeId then
+    return 'CHALLENGE_MISMATCH'
+end
+
+local isMatch = (#storedHash == #suppliedHash)
+local diff = 0
+if isMatch then
+    for i = 1, #storedHash do
+        if string.byte(storedHash, i) ~= string.byte(suppliedHash, i) then
+            diff = diff + 1
+        end
+    end
+    isMatch = (diff == 0)
+end
+
+if isMatch then
+    if redis.call('GET', KEYS[1]) == stored then
+        redis.call('DEL', KEYS[1])
+    end
+    redis.call('DEL', KEYS[2])
+    return 'OK'
+end
+
+local attempts = redis.call('INCR', KEYS[2])
+if attempts == 1 or redis.call('TTL', KEYS[2]) < 0 then
+    redis.call('EXPIRE', KEYS[2], ttlSeconds)
+end
+
+if attempts >= maxAttempts then
+    local current = redis.call('GET', KEYS[1])
+    if current then
+        local csep = string.find(current, ':', 1, true)
+        local currentChallengeId = csep and string.sub(current, 1, csep - 1) or ''
+        if currentChallengeId == storedChallengeId then
+            redis.call('DEL', KEYS[1])
+        end
+    end
+    redis.call('DEL', KEYS[2])
+    return 'LOCKED'
+end
+
+return 'INVALID'
+`;
+
+let dummyPasswordHashPromise = null;
+const getDummyPasswordHash = () => {
+    if (!dummyPasswordHashPromise) {
+        dummyPasswordHashPromise = hashPassword(crypto.randomBytes(32).toString("hex"));
+    }
+    return dummyPasswordHashPromise;
+};
+
+const runRedis = async (operation) => {
+    if (!redisClient || (typeof redisClient.isReady === "boolean" && !redisClient.isReady)) {
+        throw new AppError(AUTH_UNAVAILABLE_MESSAGE, 503);
+    }
+    try {
+        return await operation();
+    } catch (error) {
+        if (error instanceof AppError) {
+            throw error;
+        }
+        console.error("Redis error during authentication flow:", error?.name || "Error");
+        throw new AppError(AUTH_UNAVAILABLE_MESSAGE, 503);
+    }
+};
 
 const normalizeEmail = (email) => email.trim().toLowerCase();
 
@@ -72,7 +185,6 @@ const createTempPasswordAdminRecord = async ({ companyId, name, email }) => {
     const trimmedName = name.trim();
     const temporaryPassword = generatePassword();
     const passwordHash = await hashPassword(temporaryPassword);
-    const tempPasswordExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS);
 
     let admin;
     try {
@@ -82,8 +194,7 @@ const createTempPasswordAdminRecord = async ({ companyId, name, email }) => {
             email,
             passwordHash,
             role: "admin",
-            isFirstLogin: true,
-            tempPasswordExpiresAt,
+            ...buildTempPasswordState(),
         });
     } catch (error) {
         if (error.code === 11000) {
@@ -193,36 +304,42 @@ export const loginUser = async (body = {}) => {
     const normalizedEmail = normalizeEmail(email);
     const user = await findUserByLoginType(loginType, normalizedEmail);
 
+    const passwordHashToCheck = user?.passwordHash || (await getDummyPasswordHash());
+    const isPasswordValid = await comparePassword(password, passwordHashToCheck);
+
     if (!user) {
-        throw new AppError("Invalid credentials", 401);
+        console.warn(`Login rejected (${loginType}): unknown account`);
+        throw new AppError(INVALID_CREDENTIALS_MESSAGE, 401);
+    }
+
+    if (!isPasswordValid) {
+        console.warn(`Login rejected (${loginType}): wrong password`);
+        throw new AppError(INVALID_CREDENTIALS_MESSAGE, 401);
     }
 
     if (!user.isActive) {
-        throw new AppError("Account is inactive", 403);
+        console.warn(`Login rejected (${loginType}): inactive account`);
+        throw new AppError(INVALID_CREDENTIALS_MESSAGE, 401);
     }
 
-    const isPasswordValid = await comparePassword(password, user.passwordHash);
-
-    if (!isPasswordValid) {
-        throw new AppError("Invalid credentials", 401);
-    }
-
-    if (
-        user.isFirstLogin &&
-        user.tempPasswordExpiresAt &&
-        new Date(user.tempPasswordExpiresAt) < new Date()
-    ) {
-        throw new AppError(EXPIRED_TEMP_PASSWORD_MESSAGE, 403);
-    }
+    assertTempPasswordNotExpired(user);
 
     if (!user.companyId) {
         throw new AppError("Account is missing company assignment", 403);
+    }
+
+    if (user.isFirstLogin) {
+        return {
+            requiresPasswordReset: true,
+            role: user.role,
+        };
     }
 
     const payload = {
         userId: user._id,
         role: user.role,
         companyId: user.companyId.toString(),
+        sv: user.sessionVersion ?? 0,
     };
 
     const accessToken = generateAccessToken(payload);
@@ -230,18 +347,20 @@ export const loginUser = async (body = {}) => {
 
     const decodedRefreshToken = verifyRefreshToken(refreshToken);
 
-    await redisClient.set(
-        `refresh:${decodedRefreshToken.jti}`,
-        user._id.toString(),
-        {
-            EX: 7 * 24 * 60 * 60, // 7 days
-        }
+    await runRedis(() =>
+        redisClient.set(
+            `refresh:${decodedRefreshToken.jti}`,
+            user._id.toString(),
+            {
+                EX: 7 * 24 * 60 * 60, // 7 days
+            }
+        )
     );
 
     return {
         accessToken,
         refreshToken,
-        requiresPasswordReset: Boolean(user.isFirstLogin),
+        requiresPasswordReset: false,
         role: user.role,
     };
 };
@@ -272,83 +391,100 @@ export const resetUserPassword = async (body = {}) => {
         throw new AppError("Provide either current password or reset token, not both", 400);
     }
 
+    assertValidNewPassword(newPassword);
+
     const normalizedEmail = normalizeEmail(email);
-    const user = await findUserByLoginType(loginType, normalizedEmail);
+    let user;
 
-    if (!user) {
-        throw new AppError("User not found", 404);
-    }
+    // Forgot-password reset (consume reset grant atomically BEFORE comparing email/loginType or updating DB)
+    if (resetToken) {
+        if (typeof resetToken !== "string") {
+            throw new AppError("Invalid reset token", 401);
+        }
 
-    if (!user.isActive) {
-        throw new AppError("Account is inactive", 403);
-    }
+        const hashedResetToken = crypto
+            .createHash("sha256")
+            .update(resetToken)
+            .digest("hex");
 
-    // First-login / current-password reset
-    if (currentPassword) {
+        const resetData = await runRedis(() =>
+            redisClient.eval(GET_DEL_SCRIPT, {
+                keys: [`password-reset:${hashedResetToken}`],
+                arguments: [],
+            })
+        );
+
+        if (!resetData) {
+            throw new AppError("Invalid or expired reset token", 401);
+        }
+
+        let parsedData;
+        try {
+            parsedData = JSON.parse(resetData);
+        } catch {
+            throw new AppError("Invalid reset token", 401);
+        }
+
+        if (parsedData?.loginType !== loginType || parsedData?.email !== normalizedEmail) {
+            throw new AppError("Invalid reset token", 401);
+        }
+
+        user = await findUserByLoginType(loginType, normalizedEmail);
+        if (!user || !user.isActive) {
+            throw new AppError("Invalid or expired reset token", 401);
+        }
+
+        if (await comparePassword(newPassword, user.passwordHash)) {
+            throw new AppError("New password must be different from current password", 400);
+        }
+    } else {
+        // First-login / current-password reset (generic error prevents account enumeration)
         if (typeof currentPassword !== "string") {
             throw new AppError("Invalid current password", 400);
         }
 
-        const isPasswordValid = await comparePassword(currentPassword, user.passwordHash);
+        user = await findUserByLoginType(loginType, normalizedEmail);
+        const passwordHashToCheck = user?.passwordHash || (await getDummyPasswordHash());
+        const isPasswordValid = await comparePassword(currentPassword, passwordHashToCheck);
 
-        if (!isPasswordValid) {
-            throw new AppError("Current password is incorrect", 401);
+        if (!user || !isPasswordValid || !user.isActive) {
+            throw new AppError(INVALID_RESET_CREDENTIALS_MESSAGE, 401);
         }
 
-        if (
-            user.isFirstLogin &&
-            user.tempPasswordExpiresAt &&
-            new Date(user.tempPasswordExpiresAt) < new Date()
-        ) {
-            throw new AppError(EXPIRED_TEMP_PASSWORD_MESSAGE, 403);
-        }
+        assertTempPasswordNotExpired(user);
 
         if (newPassword === currentPassword) {
             throw new AppError("New password must be different from current password", 400);
         }
     }
 
-    // Forgot-password reset
-    let hashedResetToken;
-
-    if (resetToken) {
-        if (typeof resetToken !== "string") {
-            throw new AppError("Invalid reset token", 401);
-        }
-
-        hashedResetToken = crypto
-            .createHash("sha256")
-            .update(resetToken)
-            .digest("hex");
-
-        const resetData = await redisClient.get(`password-reset:${hashedResetToken}`);
-
-        if (!resetData) {
-            throw new AppError("Invalid or expired reset token", 401);
-        }
-
-        const parsedData = JSON.parse(resetData);
-
-        if (parsedData.loginType !== loginType || parsedData.email !== normalizedEmail) {
-            throw new AppError("Invalid reset token", 401);
-        }
-    }
-
     const newPasswordHash = await hashPassword(newPassword);
+    const Model = loginType === "admin" ? Admin : Employee;
 
-    user.passwordHash = newPasswordHash;
-    user.isFirstLogin = false;
-    user.tempPasswordExpiresAt = null;
+    const updatedUser = await Model.findOneAndUpdate(
+        { _id: user._id, isActive: true },
+        {
+            $set: {
+                passwordHash: newPasswordHash,
+                isFirstLogin: false,
+                tempPasswordExpiresAt: null,
+            },
+            $inc: {
+                sessionVersion: 1,
+            },
+        },
+        { new: true }
+    );
 
-    await user.save();
-
-    // Delete reset token only after password is successfully saved
-    if (hashedResetToken) {
-        await redisClient.del(`password-reset:${hashedResetToken}`);
+    if (!updatedUser) {
+        throw new AppError(
+            resetToken ? "Invalid or expired reset token" : INVALID_RESET_CREDENTIALS_MESSAGE,
+            401
+        );
     }
 
     return {
-        isFirstLogin: user.isFirstLogin,
+        isFirstLogin: updatedUser.isFirstLogin,
         message: "Password reset successfully",
     };
 };
@@ -368,27 +504,75 @@ export const refreshUserAccessToken = async (body = {}) => {
         throw new AppError("Invalid or expired refresh token", 401);
     }
 
-    const storedUserId = await redisClient.get(`refresh:${decoded.jti}`);
+    const rawCompanyId = typeof decoded?.companyId === "string" ? decoded.companyId.trim() : "";
+    const rawUserId =
+        typeof decoded?.userId === "string"
+            ? decoded.userId.trim()
+            : decoded?.userId
+                ? String(decoded.userId).trim()
+                : "";
+    const role = decoded?.role;
+
+    if (
+        !rawCompanyId ||
+        !rawUserId ||
+        !decoded?.jti ||
+        (role !== "admin" && role !== "employee") ||
+        !isValidSessionVersion(decoded?.sv) ||
+        !mongoose.isValidObjectId(rawCompanyId) ||
+        !mongoose.isValidObjectId(rawUserId)
+    ) {
+        throw new AppError("Invalid or expired refresh token", 401);
+    }
+
+    // Consume the old refresh token atomically so concurrent requests cannot both succeed
+    const storedUserId = await runRedis(() =>
+        redisClient.eval(GET_DEL_SCRIPT, {
+            keys: [`refresh:${decoded.jti}`],
+            arguments: [],
+        })
+    );
 
     if (!storedUserId) {
         throw new AppError("Invalid or expired refresh token", 401);
     }
 
-    if (storedUserId !== decoded.userId.toString()) {
+    if (storedUserId !== rawUserId) {
         throw new AppError("Invalid refresh token", 401);
     }
 
-    if (!decoded.companyId || typeof decoded.companyId !== "string" || !decoded.companyId.trim()) {
-        throw new AppError("Invalid refresh token", 401);
+    const Model = role === "admin" ? Admin : Employee;
+    let user;
+    let company;
+    try {
+        [user, company] = await Promise.all([
+            Model.findOne({ _id: rawUserId, companyId: rawCompanyId }),
+            Company.findById(rawCompanyId),
+        ]);
+    } catch (error) {
+        if (error instanceof AppError) {
+            throw error;
+        }
+        throw new AppError(AUTH_UNAVAILABLE_MESSAGE, 503);
     }
 
-    // Invalidate old refresh token
-    await redisClient.del(`refresh:${decoded.jti}`);
+    const currentSessionVersion = user?.sessionVersion ?? 0;
+    if (
+        !user ||
+        user.isActive === false ||
+        user.isFirstLogin === true ||
+        decoded.sv !== currentSessionVersion ||
+        !company ||
+        company.isActive === false
+    ) {
+        throw new AppError("Invalid or expired refresh token", 401);
+    }
 
     const payload = {
-        userId: decoded.userId,
-        role: decoded.role,
-        companyId: decoded.companyId.trim(),
+        userId: user._id,
+        role: user.role,
+        companyId: user.companyId.toString(),
+        sv: currentSessionVersion,
     };
 
     const accessToken = generateAccessToken(payload);
@@ -396,12 +580,14 @@ export const refreshUserAccessToken = async (body = {}) => {
 
     const newDecoded = verifyRefreshToken(newRefreshToken);
 
-    await redisClient.set(
-        `refresh:${newDecoded.jti}`,
-        decoded.userId.toString(),
-        {
-            EX: 7 * 24 * 60 * 60,
-        }
+    await runRedis(() =>
+        redisClient.set(
+            `refresh:${newDecoded.jti}`,
+            user._id.toString(),
+            {
+                EX: 7 * 24 * 60 * 60,
+            }
+        )
     );
 
     return {
@@ -453,10 +639,12 @@ export const forgotPassword = async (body = {}) => {
     const cooldownKey = `otp-cooldown:${loginType}:${normalizedEmail}`;
 
     // Atomic 60s cooldown before DB lookup so account existence cannot leak via cooldown behavior
-    const cooldownAcquired = await redisClient.set(cooldownKey, "1", {
-        NX: true,
-        EX: OTP_COOLDOWN_SECONDS,
-    });
+    const cooldownAcquired = await runRedis(() =>
+        redisClient.set(cooldownKey, "1", {
+            NX: true,
+            EX: OTP_COOLDOWN_SECONDS,
+        })
+    );
     if (!cooldownAcquired) {
         throw new AppError("Please wait 60 seconds before requesting another OTP.", 429);
     }
@@ -470,18 +658,21 @@ export const forgotPassword = async (body = {}) => {
         };
     }
 
-    // OTP generation and email sending
+    // OTP generation and email sending (includes random challengeId so stale verifications cannot delete a newer OTP)
     const otp = crypto.randomInt(100000, 1000000).toString();
+    const challengeId = crypto.randomBytes(16).toString("hex");
 
     const hashedOtp = crypto
         .createHash("sha256")
         .update(otp)
         .digest("hex");
 
-    await redisClient.set(otpKey, hashedOtp, {
-        EX: OTP_TTL_SECONDS,
+    await runRedis(async () => {
+        await redisClient.set(otpKey, `${challengeId}:${hashedOtp}`, {
+            EX: OTP_TTL_SECONDS,
+        });
+        await redisClient.del(attemptsKey);
     });
-    await redisClient.del(attemptsKey);
 
     // Send the OTP to user's email
     await transporter.sendMail({
@@ -498,7 +689,7 @@ export const forgotPassword = async (body = {}) => {
 
 // Verify OTP
 export const verifyOtp = async (body = {}) => {
-    const { loginType, email, otp } = body || {};
+    const { loginType, email, otp, challengeId } = body || {};
 
     if (
         typeof loginType !== "string" || !loginType ||
@@ -515,57 +706,51 @@ export const verifyOtp = async (body = {}) => {
     const normalizedEmail = normalizeEmail(email);
     const otpKey = `otp:${loginType}:${normalizedEmail}`;
     const attemptsKey = `otp-attempts:${loginType}:${normalizedEmail}`;
-
-    const storedHashedOtp = await redisClient.get(otpKey);
-
-    if (!storedHashedOtp) {
-        throw new AppError("OTP expired or not found", 400);
-    }
+    const expectedChallengeId = typeof challengeId === "string" ? challengeId.trim() : "";
 
     const hashedOtp = crypto
         .createHash("sha256")
         .update(otp.trim())
         .digest("hex");
 
-    const isOtpValid =
-        hashedOtp.length === storedHashedOtp.length &&
-        crypto.timingSafeEqual(Buffer.from(hashedOtp), Buffer.from(storedHashedOtp));
+    const outcome = await runRedis(() =>
+        redisClient.eval(VERIFY_OTP_SCRIPT, {
+            keys: [otpKey, attemptsKey],
+            arguments: [
+                hashedOtp,
+                String(MAX_OTP_ATTEMPTS),
+                String(OTP_TTL_SECONDS),
+                expectedChallengeId,
+            ],
+        })
+    );
 
-    if (!isOtpValid) {
-        const attempts = await redisClient.incr(attemptsKey);
-        if (attempts === 1) {
-            await redisClient.expire(attemptsKey, OTP_TTL_SECONDS);
-        }
-        if (attempts >= MAX_OTP_ATTEMPTS) {
-            await Promise.all([
-                redisClient.del(otpKey),
-                redisClient.del(attemptsKey),
-            ]);
-            throw new AppError(OTP_LOCKOUT_MESSAGE, 429);
-        }
+    if (outcome === "MISSING" || outcome === "CHALLENGE_MISMATCH") {
+        throw new AppError("OTP expired or not found", 400);
+    }
+    if (outcome === "LOCKED") {
+        throw new AppError(OTP_LOCKOUT_MESSAGE, 429);
+    }
+    if (outcome !== "OK") {
         throw new AppError("Invalid OTP", 400);
     }
-
-    // OTP is valid -> remove stored OTP and failed attempt counter
-    await Promise.all([
-        redisClient.del(otpKey),
-        redisClient.del(attemptsKey),
-    ]);
 
     // Create temporary password-reset authorization
     const resetToken = crypto.randomBytes(32).toString("hex");
 
     const hashedResetToken = crypto.createHash("sha256").update(resetToken).digest("hex");
 
-    await redisClient.set(
-        `password-reset:${hashedResetToken}`,
-        JSON.stringify({
-            loginType,
-            email: normalizedEmail,
-        }),
-        {
-            EX: OTP_TTL_SECONDS,
-        }
+    await runRedis(() =>
+        redisClient.set(
+            `password-reset:${hashedResetToken}`,
+            JSON.stringify({
+                loginType,
+                email: normalizedEmail,
+            }),
+            {
+                EX: OTP_TTL_SECONDS,
+            }
+        )
     );
 
     return {

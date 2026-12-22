@@ -22,6 +22,14 @@ const createLoginHandler = (loginType) => async (req, res, next) => {
     try {
         const result = await loginUser({ ...getSafeBody(req), loginType });
 
+        if (result.requiresPasswordReset) {
+            return res.status(200).json({
+                message: "Password reset required before continuing.",
+                requiresPasswordReset: true,
+                role: result.role,
+            });
+        }
+
         res.cookie("accessToken", result.accessToken, {
             ...cookieOptions,
             maxAge: 15 * 60 * 1000,
@@ -32,9 +40,9 @@ const createLoginHandler = (loginType) => async (req, res, next) => {
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
 
-        res.status(200).json({
+        return res.status(200).json({
             message: "Login Successfully...",
-            requiresPasswordReset: result.requiresPasswordReset,
+            requiresPasswordReset: false,
             role: result.role,
         });
     } catch (error) {

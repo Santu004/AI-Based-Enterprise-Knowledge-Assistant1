@@ -4,6 +4,8 @@ import {
     getEmployeeChats,
     getChatWithMessages,
     sendMessage,
+    updateChatTitle,
+    deleteChat,
 } from "../services/chat.service.js";
 
 // Create a new chat
@@ -110,7 +112,7 @@ export const sendMessageController = async (req, res, next) => {
         const employeeId = req.user?.userId;
         const companyId = req.user?.companyId;
         const { chatId } = req.params;
-        const { content } = req.body || {};
+        const { content, documentId } = req.body || {};
 
         if (!employeeId || !companyId) {
             throw new AppError("Authentication required", 401);
@@ -128,7 +130,7 @@ export const sendMessageController = async (req, res, next) => {
             throw new AppError("Message cannot be empty", 400);
         }
 
-        const result = await sendMessage(chatId, employeeId, companyId, content);
+        const result = await sendMessage(chatId, employeeId, companyId, content, documentId, req.requestId);
 
         return res.status(200).json({
             success: true,
@@ -137,6 +139,53 @@ export const sendMessageController = async (req, res, next) => {
                 : "Message sent successfully",
             userMessage: result.userMessage,
             assistantMessage: result.assistantMessage,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// Rename a chat owned by the logged-in user
+export const updateChatTitleController = async (req, res, next) => {
+    try {
+        const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
+        const { chatId } = req.params;
+        const { title } = req.body || {};
+
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
+        }
+
+        const chat = await updateChatTitle(chatId, employeeId, companyId, title);
+
+        return res.status(200).json({
+            success: true,
+            message: "Chat updated successfully",
+            chat,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+// Delete a chat and its associated messages
+export const deleteChatController = async (req, res, next) => {
+    try {
+        const employeeId = req.user?.userId;
+        const companyId = req.user?.companyId;
+        const { chatId } = req.params;
+
+        if (!employeeId || !companyId) {
+            throw new AppError("Authentication required", 401);
+        }
+
+        const result = await deleteChat(chatId, employeeId, companyId);
+
+        return res.status(200).json({
+            success: true,
+            message: result.message,
+            chatId: result.chatId,
         });
     } catch (error) {
         next(error);

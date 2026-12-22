@@ -1,11 +1,15 @@
 import crypto from "node:crypto";
+import mongoose from "mongoose";
 import { envConfig } from "../config/envConfig.js";
-import { verifyAccessToken } from "../utils/jwt.js";
+import Admin from "../models/admin.schema.js";
+import Company from "../models/company.schema.js";
+import Employee from "../models/employee.schema.js";
+import { isValidSessionVersion, verifyAccessToken } from "../utils/jwt.js";
 import { AppError } from "../utils/AppError.js";
 
 const sha256Buffer = (value) => crypto.createHash("sha256").update(value, "utf8").digest();
 
-const authenticateUser = (req, res, next) => {
+const authenticateUser = async (req, res, next) => {
     const token = req.cookies?.accessToken;
 
     if (!token) {
@@ -19,13 +23,59 @@ const authenticateUser = (req, res, next) => {
         throw new AppError("Invalid or expired access token", 401);
     }
 
-    if (!decoded || typeof decoded.companyId !== "string" || !decoded.companyId.trim()) {
+    const rawCompanyId = typeof decoded?.companyId === "string" ? decoded.companyId.trim() : "";
+    const rawUserId =
+        typeof decoded?.userId === "string"
+            ? decoded.userId.trim()
+            : decoded?.userId
+                ? String(decoded.userId).trim()
+                : "";
+    const role = decoded?.role;
+
+    if (
+        !rawCompanyId ||
+        !rawUserId ||
+        (role !== "admin" && role !== "employee") ||
+        !isValidSessionVersion(decoded?.sv) ||
+        !mongoose.isValidObjectId(rawCompanyId) ||
+        !mongoose.isValidObjectId(rawUserId)
+    ) {
+        throw new AppError("Invalid or expired access token", 401);
+    }
+
+    const Model = role === "admin" ? Admin : Employee;
+    let user;
+    let company;
+    try {
+        [user, company] = await Promise.all([
+            Model.findOne({ _id: rawUserId, companyId: rawCompanyId }),
+            Company.findById(rawCompanyId),
+        ]);
+    } catch (error) {
+        if (error instanceof AppError) {
+            throw error;
+        }
+        throw new AppError("Authentication service temporarily unavailable", 503);
+    }
+
+    const currentSessionVersion = user?.sessionVersion ?? 0;
+    if (
+        !user ||
+        user.isActive === false ||
+        user.isFirstLogin === true ||
+        decoded.sv !== currentSessionVersion ||
+        !company ||
+        company.isActive === false
+    ) {
         throw new AppError("Invalid or expired access token", 401);
     }
 
     req.user = {
         ...decoded,
-        companyId: decoded.companyId.trim(),
+        userId: rawUserId,
+        companyId: rawCompanyId,
+        role,
+        sv: decoded.sv,
     };
     next();
 };

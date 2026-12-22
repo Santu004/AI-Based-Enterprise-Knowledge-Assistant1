@@ -4,22 +4,28 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import helmet from "helmet";
+import mongoose from "mongoose";
 
 import connectMongoDB from "./config/mongoDB.js";
-import { connectRedis } from "./config/redisDB.js";
-import { envConfig } from "./config/envConfig.js";
+import { connectRedis, redisClient } from "./config/redisDB.js";
+import { envConfig, validateStartupConfig } from "./config/envConfig.js";
 
 import authRoutes from "./routes/auth.route.js";
 import employeeRoutes from "./routes/employee.route.js";
 import chatRoutes from "./routes/chat.route.js";
 import documentRoutes from "./routes/document.route.js";
 import internalRoutes from "./routes/internal.route.js";
-import { cleanupStaleProcessingDocuments } from "./services/document.service.js";
+import { requestIdMiddleware } from "./middleware/requestId.middleware.js";
+import {
+    cleanupStaleProcessingDocuments,
+    startStaleProcessingCleanupTimer,
+} from "./services/document.service.js";
 
 const app = express();
 const allowList = envConfig.CORS_ORIGIN;
 
 app.set("trust proxy", Number(envConfig.TRUST_PROXY_HOPS) || 0);
+app.use(requestIdMiddleware);
 app.use(helmet());
 app.use(cors({
     origin: allowList,
@@ -29,9 +35,21 @@ app.use(cors({
 app.use(cookieParser());
 app.use(express.json());
 
-// Health check endpoint
+// Health check endpoint (liveness)
 app.get("/health", (req, res) => {
     res.status(200).json({ status: "ok" });
+});
+
+// Readiness check endpoint
+app.get("/ready", (req, res) => {
+    const isMongoReady = mongoose.connection.readyState === 1;
+    const isRedisReady = Boolean(redisClient.isReady);
+
+    if (!isMongoReady || !isRedisReady) {
+        return res.status(503).json({ status: "not_ready" });
+    }
+
+    return res.status(200).json({ status: "ready" });
 });
 
 app.use("/api/auth", authRoutes);
@@ -64,9 +82,11 @@ app.use((err, req, res, next) => {
 
 const startServer = async () => {
     try {
+        validateStartupConfig(envConfig);
         await connectMongoDB();
         await connectRedis();
         await cleanupStaleProcessingDocuments();
+        startStaleProcessingCleanupTimer();
 
         app.listen(envConfig.PORT, () => {
             console.log(`Backend service is running on port ${envConfig.PORT}....`);
