@@ -24,9 +24,8 @@ build/
 !.env.example
 !**/.env.example
 
-# Uploads (keep folder, ignore uploaded files)
-node-backend/src/uploads/*
-!node-backend/src/uploads/.gitkeep
+# Uploads
+node-backend/src/uploads/
 
 # IDE
 .vscode/
@@ -36,46 +35,28 @@ node-backend/src/uploads/*
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs & temp files
 *.log
-
-# Temporary files
 *.tmp
 
-# Git
-.git/
-
-# Local databases / generated data
+# Local databases & archives
 *.db
-
-# Archives / unnecessary backups
 *.zip
 
-node-backend/src/uploads/
-
+# Planning & handoff docs
 HANDOFF.md
 PROJECT_PLAN.md
 IMPROVEMENTS.md
 MULTI_TENANCY_AND_AUTH_FIXES.md
 DEPLOYMENT_FIXES_FINAL.md
-
-FRONTEND_HANDOFF.md
-FRONTEND_PLAN.md
-
-ai-service/tests/
-node-backend/tests/
-
-ai-service/eval/
-
-ai-service/pdf/
-
-ai-service/tests/
-
-node-backend/tests/
-
 FRONTEND_PLAN.md
 FRONTEND_HANDOFF.md
 
-node-backend/regression/
+# Tests, evals & sample PDFs
+ai-service/tests/
 ai-service/regression/
+ai-service/eval/
+ai-service/pdf/
+node-backend/tests/
+node-backend/regression/
 frontend/src/__tests__/
