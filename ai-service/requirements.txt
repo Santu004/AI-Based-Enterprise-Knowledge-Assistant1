@@ -192,5 +192,6 @@ unstructured-inference
 google-genai 
 sentence-transformers
 pytest
+uvicorn[standard]
 
 # pip install -r requirements.txt

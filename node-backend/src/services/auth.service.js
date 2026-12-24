@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import mongoose from "mongoose";
 
-import transporter from "../config/mail.js";
+import { sendEmail } from "../config/mail.js";
 import { envConfig } from "../config/envConfig.js";
 
 import Admin from "../models/admin.schema.js";
@@ -675,7 +675,7 @@ export const forgotPassword = async (body = {}) => {
     });
 
     // Send the OTP to user's email
-    await transporter.sendMail({
+    await sendEmail({
         from: envConfig.SMTP_USER,
         to: user.email,
         subject: "Password Reset OTP",

@@ -1,5 +1,13 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BACKEND_ROOT = path.resolve(__dirname, '../..');
+const DEFAULT_FRONTEND_DIST_PATH = path.resolve(BACKEND_ROOT, '../frontend/dist');
+const SUPPORTED_EMAIL_PROVIDERS = new Set(['smtp', 'brevo']);
 
 const port = process.env.PORT || 5000;
 const rawCorsOrigin = process.env.CORS_ORIGIN || process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -7,6 +15,20 @@ const corsOrigins = rawCorsOrigin
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+
+const normalizeEmailProvider = (rawValue) => {
+    if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+        return 'smtp';
+    }
+    return String(rawValue).trim().toLowerCase();
+};
+
+const resolveFrontendDistPath = (rawValue) => {
+    if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+        return DEFAULT_FRONTEND_DIST_PATH;
+    }
+    return path.resolve(BACKEND_ROOT, String(rawValue).trim());
+};
 
 const parsePositiveMs = (rawValue, fallbackMs) => {
     if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
@@ -43,6 +65,7 @@ const parseOptionalSmtpPort = (rawValue) => {
 };
 
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
+const isBasicEmail = (value) => isNonEmptyString(value) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
 const areValidHttpsOrigins = (rawOrigins) => {
     const origins = Array.isArray(rawOrigins)
@@ -81,12 +104,15 @@ const REQUIRED_ENV_KEYS = [
     'JWT_ACCESS_SECRET',
     'JWT_REFRESH_SECRET',
     'INTERNAL_API_KEY',
-    'SMTP_HOST',
-    'SMTP_USER',
-    'SMTP_PASS',
     'CLOUDINARY_CLOUD_NAME',
     'CLOUDINARY_API_KEY',
     'CLOUDINARY_API_SECRET',
+];
+
+const REQUIRED_SMTP_KEYS = [
+    'SMTP_HOST',
+    'SMTP_USER',
+    'SMTP_PASS',
 ];
 
 export const validateStartupConfig = (env = envConfig) => {
@@ -98,10 +124,27 @@ export const validateStartupConfig = (env = envConfig) => {
         }
     }
 
-    try {
-        parseSmtpPort(env.SMTP_PORT);
-    } catch {
-        invalidOrMissing.push('SMTP_PORT');
+    const emailProvider = normalizeEmailProvider(env.EMAIL_PROVIDER);
+    if (!SUPPORTED_EMAIL_PROVIDERS.has(emailProvider)) {
+        invalidOrMissing.push('EMAIL_PROVIDER');
+    } else if (emailProvider === 'smtp') {
+        for (const key of REQUIRED_SMTP_KEYS) {
+            if (!isNonEmptyString(env[key])) {
+                invalidOrMissing.push(key);
+            }
+        }
+        try {
+            parseSmtpPort(env.SMTP_PORT);
+        } catch {
+            invalidOrMissing.push('SMTP_PORT');
+        }
+    } else if (emailProvider === 'brevo') {
+        if (!isNonEmptyString(env.BREVO_API_KEY)) {
+            invalidOrMissing.push('BREVO_API_KEY');
+        }
+        if (!isBasicEmail(env.BREVO_SENDER_EMAIL)) {
+            invalidOrMissing.push('BREVO_SENDER_EMAIL');
+        }
     }
 
     const nodeEnv = env.NODE_ENV ?? process.env.NODE_ENV;
@@ -138,19 +181,27 @@ export const envConfig = {
     CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
     CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET,
 
+    EMAIL_PROVIDER: normalizeEmailProvider(process.env.EMAIL_PROVIDER),
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
+    BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME || 'Enterprise Knowledge Assistant',
+
     SMTP_HOST: process.env.SMTP_HOST,
     SMTP_PORT: parseOptionalSmtpPort(process.env.SMTP_PORT),
     SMTP_USER: process.env.SMTP_USER,
     SMTP_PASS: process.env.SMTP_PASS,
 
+    SERVE_FRONTEND: process.env.SERVE_FRONTEND === 'true',
+    FRONTEND_DIST_PATH: resolveFrontendDistPath(process.env.FRONTEND_DIST_PATH),
+
     AI_SERVICE_URL: process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000',
-    AI_QUERY_TIMEOUT_MS: parsePositiveMs(process.env.AI_QUERY_TIMEOUT_MS, 35000),
-    AI_INGEST_TIMEOUT_MS: parsePositiveMs(process.env.AI_INGEST_TIMEOUT_MS, 15000),
-    AI_DELETE_TIMEOUT_MS: parsePositiveMs(process.env.AI_DELETE_TIMEOUT_MS, 15000),
+    AI_QUERY_TIMEOUT_MS: parsePositiveMs(process.env.AI_QUERY_TIMEOUT_MS, 90000),
+    AI_INGEST_TIMEOUT_MS: parsePositiveMs(process.env.AI_INGEST_TIMEOUT_MS, 65000),
+    AI_DELETE_TIMEOUT_MS: parsePositiveMs(process.env.AI_DELETE_TIMEOUT_MS, 65000),
     BACKEND_INTERNAL_URL: process.env.BACKEND_INTERNAL_URL || `http://127.0.0.1:${port}`,
     INTERNAL_API_KEY: process.env.INTERNAL_API_KEY,
     ADMIN_SIGNUP_KEY: process.env.ADMIN_SIGNUP_KEY,
-    TRUST_PROXY_HOPS: process.env.TRUST_PROXY_HOPS,
+    TRUST_PROXY_HOPS: process.env.TRUST_PROXY_HOPS ?? process.env.TRUST_PROXY,
     ENABLE_EMPLOYEE_IMPORT: process.env.ENABLE_EMPLOYEE_IMPORT === 'true',
     CORS_ORIGIN: corsOrigins.length > 0 ? corsOrigins : ['http://localhost:5173'],
     CLIENT_ORIGIN: corsOrigins[0] || 'http://localhost:5173',

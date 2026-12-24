@@ -1,17 +1,13 @@
 import asyncio
+import os
 from pathlib import Path
 
 from langchain_core.documents import Document
-from unstructured.documents.elements import Image, Table
 
 from app.config.rag import MAX_VISION_IMAGES_PER_DOC
 from app.core.logger import logger
 from app.document_parser.image_filter import should_describe_image
-from app.document_parser.unstructured_parser import (
-    extract_pdf_elements,
-    get_figure_caption,
-    get_nearest_heading,
-)
+from app.document_parser.pymupdf_parser import parse_pdf_pymupdf
 from app.document_parser.vision import describe_image
 from app.rag.table_utils import (
     format_document_title,
@@ -19,14 +15,71 @@ from app.rag.table_utils import (
     html_table_to_markdown,
 )
 
+SUPPORTED_PDF_PARSERS = frozenset({"unstructured", "pymupdf"})
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
-async def parse_pdf(file_path: str | Path) -> list[Document]:
+
+def get_pdf_parser_provider() -> str:
+    """Return the configured PDF parser provider ('unstructured' or 'pymupdf')."""
+    provider = os.getenv("PDF_PARSER_PROVIDER", "unstructured").strip().lower() or "unstructured"
+    if provider not in SUPPORTED_PDF_PARSERS:
+        raise ValueError(
+            f"Unsupported PDF_PARSER_PROVIDER={provider!r}. Expected 'unstructured' or 'pymupdf'."
+        )
+    return provider
+
+
+def is_vision_enabled() -> bool:
+    """Return False when VISION_ENABLED is set to a falsy value, True otherwise."""
+    raw = (os.getenv("VISION_ENABLED", "true") or "").strip().lower()
+    return raw not in _FALSY_ENV_VALUES
+
+
+def extract_pdf_elements(file_path: str | Path):
+    """Lazy wrapper around unstructured_parser.extract_pdf_elements."""
+    from app.document_parser.unstructured_parser import extract_pdf_elements as _extract
+
+    return _extract(file_path)
+
+
+def get_figure_caption(elements, image_index: int) -> str:
+    """Lazy wrapper around unstructured_parser.get_figure_caption."""
+    from app.document_parser.unstructured_parser import get_figure_caption as _get_caption
+
+    return _get_caption(elements, image_index)
+
+
+def get_nearest_heading(elements, element_index: int, max_lookback: int = 20) -> str:
+    """Lazy wrapper around unstructured_parser.get_nearest_heading."""
+    from app.document_parser.unstructured_parser import get_nearest_heading as _get_heading
+
+    return _get_heading(elements, element_index, max_lookback=max_lookback)
+
+
+async def _parse_pdf_unstructured(
+    file_path: str | Path,
+    *,
+    vision_enabled: bool,
+) -> list[Document]:
     """
-    Parse a PDF into LangChain Documents without blocking the event loop.
+    Parse a PDF via Unstructured into LangChain Documents without blocking the event loop.
     """
+    try:
+        from unstructured.documents.elements import Image, Table
+    except ImportError as exc:
+        raise RuntimeError(
+            "PDF_PARSER_PROVIDER='unstructured' requires the full local dependencies in "
+            "ai-service/requirements.txt (unstructured[pdf], unstructured-inference). "
+            "Set PDF_PARSER_PROVIDER=pymupdf when running with requirements-cloud.txt."
+        ) from exc
+
     source_name = Path(file_path).name
     doc_title = format_document_title(source_name)
-    logger.debug("parse_pdf started | file=%s", source_name)
+    logger.debug(
+        "parse_pdf started | provider=unstructured file=%s vision_enabled=%s",
+        source_name,
+        vision_enabled,
+    )
     elements = await asyncio.to_thread(extract_pdf_elements, file_path)
 
     documents: list[Document] = []
@@ -67,13 +120,16 @@ async def parse_pdf(file_path: str | Path) -> list[Document]:
 
             # OCR text extracted by Unstructured
             ocr_text = str(element).strip()
-            needs_vision = should_describe_image(
+            needs_vision = vision_enabled and should_describe_image(
                 image=element,
                 caption=caption,
                 ocr_text=ocr_text,
             )
 
-            if not needs_vision:
+            if not vision_enabled:
+                logger.debug("VISION_ENABLED=false; using OCR fallback for page %s", metadata["page"])
+                content = ocr_text
+            elif not needs_vision:
                 logger.debug("Skipped VLM for page %s", metadata["page"])
                 content = ocr_text
             elif vision_calls >= MAX_VISION_IMAGES_PER_DOC:
@@ -151,3 +207,23 @@ async def parse_pdf(file_path: str | Path) -> list[Document]:
         )
 
     return documents
+
+
+async def parse_pdf(file_path: str | Path) -> list[Document]:
+    """
+    Dispatch PDF parsing to the configured provider ('unstructured' or 'pymupdf')
+    while honoring VISION_ENABLED.
+    """
+    provider = get_pdf_parser_provider()
+    vision_enabled = is_vision_enabled()
+
+    if provider == "pymupdf":
+        return await parse_pdf_pymupdf(
+            file_path,
+            vision_enabled=vision_enabled,
+            should_describe_image_fn=should_describe_image,
+            describe_image_fn=describe_image,
+            max_vision_images=MAX_VISION_IMAGES_PER_DOC,
+        )
+
+    return await _parse_pdf_unstructured(file_path, vision_enabled=vision_enabled)

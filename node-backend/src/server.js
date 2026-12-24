@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -21,64 +22,155 @@ import {
     startStaleProcessingCleanupTimer,
 } from "./services/document.service.js";
 
-const app = express();
-const allowList = envConfig.CORS_ORIGIN;
+// SHA-256 hash of the inline anti-FOUC theme bootstrap script in frontend/index.html.
+const ANTI_FOUC_SCRIPT_HASH = "'sha256-LpEC3J9AvtbsMIIjthpCe7yHucPKgf2CULyAl1n8aBs='";
 
-app.set("trust proxy", Number(envConfig.TRUST_PROXY_HOPS) || 0);
-app.use(requestIdMiddleware);
-app.use(helmet());
-app.use(cors({
-    origin: allowList,
-    credentials: true,
-}));
+const resolveTrustProxy = (config) => {
+    const raw = config.TRUST_PROXY_HOPS;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    }
+    return config.NODE_ENV === "production" ? 1 : 0;
+};
 
-app.use(cookieParser());
-app.use(express.json());
-
-// Health check endpoint (liveness)
-app.get("/health", (req, res) => {
-    res.status(200).json({ status: "ok" });
-});
-
-// Readiness check endpoint
-app.get("/ready", (req, res) => {
-    const isMongoReady = mongoose.connection.readyState === 1;
-    const isRedisReady = Boolean(redisClient.isReady);
-
-    if (!isMongoReady || !isRedisReady) {
-        return res.status(503).json({ status: "not_ready" });
+const buildHelmetMiddleware = (config) => {
+    if (!config.SERVE_FRONTEND) {
+        return helmet();
     }
 
-    return res.status(200).json({ status: "ready" });
-});
+    return helmet({
+        contentSecurityPolicy: {
+            directives: {
+                defaultSrc: ["'self'"],
+                baseUri: ["'self'"],
+                fontSrc: ["'self'", "https:", "data:"],
+                formAction: ["'self'"],
+                frameAncestors: ["'self'"],
+                frameSrc: ["'self'"],
+                imgSrc: ["'self'", "data:"],
+                connectSrc: ["'self'"],
+                objectSrc: ["'none'"],
+                scriptSrc: ["'self'", ANTI_FOUC_SCRIPT_HASH],
+                scriptSrcAttr: ["'none'"],
+                styleSrc: ["'self'", "https:", "'unsafe-inline'"],
+                upgradeInsecureRequests: config.NODE_ENV === "production" ? [] : null,
+            },
+        },
+    });
+};
 
-app.use("/api/auth", authRoutes);
-app.use("/api/employees", employeeRoutes);
-app.use("/api/chats", chatRoutes);
-app.use("/api/documents", documentRoutes);
-app.use("/api/internal", internalRoutes);
+export const createApp = (config = envConfig) => {
+    const expressApp = express();
+    const allowList = config.CORS_ORIGIN;
 
-// Global error handler
-app.use((err, req, res, next) => {
-    const statusCode = err.statusCode || err.status || 500;
-    const isOperationalError = Boolean(err.isOperational) || statusCode < 500;
+    expressApp.set("trust proxy", resolveTrustProxy(config));
+    expressApp.use(requestIdMiddleware);
+    expressApp.use(buildHelmetMiddleware(config));
+    expressApp.use(cors({
+        origin: allowList,
+        credentials: true,
+    }));
 
-    if (!isOperationalError || statusCode >= 500) {
-        console.error(err);
-    }
+    expressApp.use(cookieParser());
+    expressApp.use(express.json());
 
-    if (isOperationalError) {
-        return res.status(statusCode).json({
+    // Health check endpoint (liveness)
+    expressApp.get("/health", (req, res) => {
+        res.status(200).json({ status: "ok" });
+    });
+
+    // Readiness check endpoint
+    expressApp.get("/ready", (req, res) => {
+        const isMongoReady = mongoose.connection.readyState === 1;
+        const isRedisReady = Boolean(redisClient.isReady);
+
+        if (!isMongoReady || !isRedisReady) {
+            return res.status(503).json({ status: "not_ready" });
+        }
+
+        return res.status(200).json({ status: "ready" });
+    });
+
+    expressApp.use("/api/auth", authRoutes);
+    expressApp.use("/api/employees", employeeRoutes);
+    expressApp.use("/api/chats", chatRoutes);
+    expressApp.use("/api/documents", documentRoutes);
+    expressApp.use("/api/internal", internalRoutes);
+
+    // Ensure unmatched /api/* requests always return JSON 404 (never SPA index.html).
+    expressApp.use("/api", (req, res) => {
+        res.status(404).json({
             success: false,
-            message: err.message,
+            message: "Route not found",
+        });
+    });
+
+    if (config.SERVE_FRONTEND) {
+        const distPath = path.resolve(config.FRONTEND_DIST_PATH);
+        const indexHtmlPath = path.join(distPath, "index.html");
+
+        if (!fs.existsSync(indexHtmlPath)) {
+            console.error(
+                `SERVE_FRONTEND is true, but frontend build was not found at ${indexHtmlPath}`
+            );
+        }
+
+        expressApp.use(express.static(distPath));
+
+        // Express 5-safe SPA fallback for unmatched HTML GET navigations.
+        expressApp.use((req, res, next) => {
+            if (req.method !== "GET") {
+                return next();
+            }
+            if (
+                req.path === "/api" ||
+                req.path.startsWith("/api/") ||
+                req.path === "/health" ||
+                req.path === "/ready"
+            ) {
+                return next();
+            }
+            const accept = req.headers.accept || "";
+            if (!accept.includes("text/html") && !accept.includes("*/*")) {
+                return next();
+            }
+            if (!fs.existsSync(indexHtmlPath)) {
+                return res.status(503).json({
+                    success: false,
+                    message: "Frontend build not found",
+                });
+            }
+            return res.sendFile(indexHtmlPath);
         });
     }
 
-    return res.status(500).json({
-        success: false,
-        message: "Internal server error",
+    // Global error handler
+    expressApp.use((err, req, res, next) => {
+        const statusCode = err.statusCode || err.status || 500;
+        const isOperationalError = Boolean(err.isOperational) || statusCode < 500;
+
+        if (!isOperationalError || statusCode >= 500) {
+            console.error(err);
+        }
+
+        if (isOperationalError) {
+            return res.status(statusCode).json({
+                success: false,
+                message: err.message,
+            });
+        }
+
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error",
+        });
     });
-});
+
+    return expressApp;
+};
+
+const app = createApp(envConfig);
 
 const startServer = async () => {
     try {
