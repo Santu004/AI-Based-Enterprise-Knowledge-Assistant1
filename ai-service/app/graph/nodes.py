@@ -3,8 +3,6 @@ import re
 from app.config.rag import (
     MAX_REWRITE_ATTEMPTS,
     MIN_RELEVANT_CHUNKS,
-    RERANK_CONTEXT_MIN_SCORE,
-    RERANK_MIN_SCORE,
     RERANK_TOP_N,
 )
 from app.core.logger import logger
@@ -18,7 +16,7 @@ from app.llm.prompts import (
     RAG_CITATION_RETRY_PROMPT,
     RAG_PROMPT,
 )
-from app.rag.reranker import rerank_documents
+from app.rag.reranker import get_rerank_thresholds, rerank_documents
 from app.rag.retriever import retrieve_documents
 from app.utils.formatting import (
     format_chat_history,
@@ -154,10 +152,11 @@ async def grade_documents_node(state: RAGState) -> dict:
         top_n=RERANK_TOP_N,
     )
 
+    min_score, context_min_score = get_rerank_thresholds()
     strong_matches = [
         (document, score)
         for document, score in reranked_pairs
-        if score >= RERANK_MIN_SCORE
+        if score >= min_score
     ]
     is_relevant = len(strong_matches) >= MIN_RELEVANT_CHUNKS
 
@@ -165,7 +164,7 @@ async def grade_documents_node(state: RAGState) -> dict:
         [
             (document, score)
             for document, score in reranked_pairs
-            if score >= RERANK_CONTEXT_MIN_SCORE
+            if score >= context_min_score
         ]
         if is_relevant
         else []

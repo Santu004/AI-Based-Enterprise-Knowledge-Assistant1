@@ -60,3 +60,4 @@ ai-service/pdf/
 node-backend/tests/
 node-backend/regression/
 frontend/src/__tests__/
+create_cloud_index.py

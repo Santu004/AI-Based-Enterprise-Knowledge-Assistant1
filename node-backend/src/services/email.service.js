@@ -1,6 +1,6 @@
 import { envConfig } from "../config/envConfig.js";
 
-import transporter from "../config/mail.js";
+import { sendEmail } from "../config/mail.js";
 
 const escapeHtml = (value = "") =>
     String(value)
@@ -19,7 +19,7 @@ export const sendAdminCredentialsToMail = async ({
     const safeEmail = escapeHtml(email);
     const safeTempPassword = escapeHtml(temporaryPassword);
 
-    await transporter.sendMail({
+    await sendEmail({
         from: `"Enterprise Assistant" <${envConfig.SMTP_USER}>`,
         to: email,
         subject: "Your Admin Account Credentials",
@@ -68,7 +68,7 @@ export const sendEmployeeCredentialsToMail = async ({
     const safeEmail = escapeHtml(email);
     const safeTempPassword = escapeHtml(temporaryPassword);
 
-    await transporter.sendMail({
+    await sendEmail({
         from: `"Enterprise Assistant" <${envConfig.SMTP_USER}>`,
         to: email,
         subject: "Your Employee Account Credentials",

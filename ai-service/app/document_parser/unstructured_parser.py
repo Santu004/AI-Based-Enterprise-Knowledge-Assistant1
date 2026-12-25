@@ -2,7 +2,6 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from unstructured.partition.pdf import partition_pdf
 
 from app.core.logger import logger
 from app.rag.table_utils import is_real_heading
@@ -18,6 +17,15 @@ def extract_pdf_elements(file_path: str | Path):
     Extract structured elements, images, tables, and figures from a PDF file
     using the Unstructured library with an env-configurable strategy.
     """
+    try:
+        from unstructured.partition.pdf import partition_pdf
+    except ImportError as exc:
+        raise RuntimeError(
+            "PDF_PARSER_PROVIDER='unstructured' requires the full local dependencies in "
+            "ai-service/requirements.txt (unstructured[pdf], unstructured-inference). "
+            "Set PDF_PARSER_PROVIDER=pymupdf when running with requirements-cloud.txt."
+        ) from exc
+
     path = Path(file_path)
     strategy = os.getenv("PDF_PARSE_STRATEGY", "fast").strip().lower() or "fast"
     if strategy not in SUPPORTED_STRATEGIES:

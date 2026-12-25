@@ -1,6 +1,5 @@
 import re
-
-from unstructured.documents.elements import Image
+from typing import Any
 
 from app.core.logger import logger
 
@@ -12,7 +11,7 @@ _DIAGRAM_INDICATOR_RE = re.compile(
 
 
 def should_describe_image(
-    image: Image,
+    image: Any,
     caption: str = "",
     ocr_text: str | None = None,
 ) -> bool:

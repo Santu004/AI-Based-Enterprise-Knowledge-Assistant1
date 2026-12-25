@@ -30,6 +30,17 @@ def validate_startup_config() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_startup_config()
+    from app.document_parser.parser import get_pdf_parser_provider, is_vision_enabled
+    from app.rag.embeddings import get_embedding_provider
+    from app.rag.reranker import get_reranker_provider
+
+    logger.info(
+        "Active providers | embedding=%s reranker=%s pdf_parser=%s vision_enabled=%s",
+        get_embedding_provider(),
+        get_reranker_provider(),
+        get_pdf_parser_provider(),
+        is_vision_enabled(),
+    )
     yield
 
 

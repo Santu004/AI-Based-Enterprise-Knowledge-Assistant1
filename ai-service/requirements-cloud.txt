@@ -1,0 +1,23 @@
+# Lightweight Cloud/Lite runtime dependencies (fits under 512 MB RAM on Render Free).
+# Intentionally excludes: torch, torchvision, sentence-transformers, transformers,
+# unstructured, unstructured-inference, onnxruntime, pdf2image, pytesseract, scipy, scikit-learn.
+# Required env settings with this file:
+#   EMBEDDING_PROVIDER=pinecone
+#   RERANKER_PROVIDER=pinecone   (or lexical)
+#   PDF_PARSER_PROVIDER=pymupdf
+fastapi
+uvicorn[standard]
+httpx
+python-dotenv
+pydantic
+langchain-core
+langchain-groq
+langchain-pinecone
+langchain-text-splitters
+langgraph
+pinecone
+google-genai
+# Pin pymupdf<2 because pymupdf>=2.0 pulls onnxruntime, numpy, networkx,
+# pymupdf-layout, and pymupdf4llm transitively.
+pymupdf<2
+pdfplumber
